@@ -666,8 +666,6 @@ def _ssim_torch(
                              groups=(dst_tensor * dst_tensor).shape[1]) - mu1_mu2
 
     cs_map = (2 * sigma12 + c2) / (sigma1_sq + sigma2_sq + c2)
-    # Force ssim output to be non-negative to avoid negative results
-    cs_map = F_torch.relu(cs_map)
     ssim_map = ((2 * mu1_mu2 + c1) / (mu1_sq + mu2_sq + c1)) * cs_map
     ssim_metrics = ssim_map.mean([1, 2, 3])
 

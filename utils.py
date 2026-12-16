@@ -13,6 +13,7 @@
 # ==============================================================================
 import os
 import shutil
+import warnings
 from collections import OrderedDict
 from enum import Enum
 from typing import Any
@@ -162,10 +163,28 @@ def load_resume_state_dict(
     optimizer.load_state_dict(checkpoint["optimizer"])
 
     if scheduler is not None:
-        scheduler.load_state_dict(checkpoint["scheduler"])
+        scheduler_state_dict = checkpoint.get("scheduler")
+        if scheduler_state_dict is not None:
+            scheduler.load_state_dict(scheduler_state_dict)
+        else:
+            warnings.warn("Scheduler state not found in checkpoint; the scheduler keeps its current state.", RuntimeWarning)
         return model, ema_model, start_epoch, psnr, ssim, optimizer, scheduler
     else:
         return model, ema_model, start_epoch, psnr, ssim, optimizer
+
+
+def update_best_metrics(psnr: float, ssim: float, best_psnr: float, best_ssim: float) -> tuple[bool, float, float]:
+    """Update the best scores and select checkpoints by the primary PSNR metric.
+
+    PSNR and SSIM maxima are both tracked, but a checkpoint is marked as best
+    only when PSNR improves so a new PSNR high is never discarded because SSIM
+    was lower than its own historical maximum.
+    """
+    is_best = psnr > best_psnr
+    best_psnr = max(psnr, best_psnr)
+    best_ssim = max(ssim, best_ssim)
+
+    return is_best, best_psnr, best_ssim
 
 
 def make_directory(dir_path: str) -> None:

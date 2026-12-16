@@ -33,7 +33,7 @@ from dataset import CUDAPrefetcher, BaseImageDataset, PairedImageDataset
 from imgproc import random_crop_torch, random_rotate_torch, random_vertically_flip_torch, random_horizontally_flip_torch
 from test import test
 from utils import build_iqa_model, load_resume_state_dict, load_pretrained_state_dict, make_directory, save_checkpoint, \
-    Summary, AverageMeter, ProgressMeter
+    Summary, AverageMeter, ProgressMeter, update_best_metrics
 
 
 def main():
@@ -168,16 +168,15 @@ def main():
         writer.add_scalar(f"Test/SSIM", ssim, epoch + 1)
 
         # Automatically save model weights
-        is_best = psnr > best_psnr and ssim > best_ssim
+        is_best, best_psnr, best_ssim = update_best_metrics(psnr, ssim, best_psnr, best_ssim)
         is_last = (epoch + 1) == config["TRAIN"]["HYP"]["EPOCHS"]
-        best_psnr = max(psnr, best_psnr)
-        best_ssim = max(ssim, best_ssim)
         save_checkpoint({"epoch": epoch + 1,
                          "psnr": psnr,
                          "ssim": ssim,
                          "state_dict": g_model.state_dict(),
                          "ema_state_dict": ema_g_model.state_dict() if ema_g_model is not None else None,
-                         "optimizer": g_optimizer.state_dict()},
+                         "optimizer": g_optimizer.state_dict(),
+                         "scheduler": g_scheduler.state_dict() if g_scheduler is not None else None},
                         f"epoch_{epoch + 1}.pth.tar",
                         samples_dir,
                         results_dir,
@@ -189,7 +188,8 @@ def main():
                          "psnr": psnr,
                          "ssim": ssim,
                          "state_dict": d_model.state_dict(),
-                         "optimizer": d_optimizer.state_dict()},
+                         "optimizer": d_optimizer.state_dict(),
+                         "scheduler": d_scheduler.state_dict() if d_scheduler is not None else None},
                         f"epoch_{epoch + 1}.pth.tar",
                         samples_dir,
                         results_dir,

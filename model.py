@@ -325,7 +325,7 @@ class ContentLoss(nn.Module):
             losses.append(F_torch.mse_loss(sr_feature[self.feature_extractor_nodes[i]],
                                            gt_feature[self.feature_extractor_nodes[i]]))
 
-        losses = torch.Tensor([losses]).to(device)
+        losses = torch.stack(losses).to(device)
 
         return losses
 
