@@ -1,196 +1,122 @@
 # SRGAN-PyTorch
 
-## Overview
+Train SRResNet, fine-tune SRGAN and upscale RGB images at 2×, 4× or 8× in PyTorch.
+The models implement [Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network][paper].
 
-This repository contains an op-for-op PyTorch reimplementation
-of [Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network](https://arxiv.org/abs/1609.04802v5).
+[Pretrained models][release] · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
 
-## Table of contents
+## Quick start
 
-- [SRGAN-PyTorch](#srgan-pytorch)
-    - [Overview](#overview)
-    - [Table of contents](#table-of-contents)
-    - [Download weights](#download-weights)
-    - [Download datasets](#download-datasets)
-    - [How Test and Train](#how-test-and-train)
-        - [Test SRGAN_x4](#test-srganx4)
-        - [Train srresnet_x4](#train-srresnetx4)
-        - [Resume train srresnet_x4](#resume-train-srresnetx4)
-        - [Train srgan_x4](#train-srganx4)
-        - [Resume train srgan_x4](#resume-train-srganx4)
-    - [Result](#result)
-    - [Contributing](#contributing)
-    - [Credit](#credit)
-        - [Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network](#photo-realistic-single-image-super-resolution-using-a-generative-adversarial-network)
-
-## Download weights
-
-Download all available model weights.
+Run these commands from a checkout containing `pyproject.toml`, in a Python 3.10+ environment with a suitable PyTorch build.
+The installation includes the `srgan` command. You can also use `python -m srgan`.
 
 ```shell
-# Download `SRGAN_x4-ImageNet.pth.tar` weights to `./results/pretrained_models`
-$ bash ./scripts/download_weights.sh SRGAN_x4-ImageNet
-# Download `SRResNet_x4-ImageNet.pth.tar` weights to `./results/pretrained_models`
-$ bash ./scripts/download_weights.sh SRResNet_x4-ImageNet
-# Download `DiscriminatorForVGG_x4-ImageNet.pth.tar` weights to `./results/pretrained_models`
-$ bash ./scripts/download_weights.sh DiscriminatorForVGG_x4-ImageNet
+python -m pip install -e .
+srgan download srgan-x4
+srgan predict --input figure/comic.png --output results/comic-x4.png
 ```
 
-## Download datasets
+| Input | SRGAN 4× |
+| :---: | :---: |
+| <img src="figure/comic.png" width="180" alt="Input comic"> | <img src="figure/sr_comic.png" width="180" alt="Upscaled comic"> |
 
-These train images are randomly selected from the verification part of the ImageNet2012 classification dataset.
+Prediction selects CUDA when available. Use `--device cpu` for the CPU or `--device cuda:1` to select a GPU.
+Add `--half` for half-precision CUDA prediction. Pass two directory paths to process a folder.
 
 ```shell
-$ bash ./scripts/download_datasets.sh ImageNet
+srgan download srresnet-x2
+srgan predict --weights results/pretrained_models/srresnet-x2.pt --input images --output results/upscaled
 ```
 
-It is convenient to download some commonly used test data sets here.
+## Model weights
+
+[Release v1.0.0][release] distributes nine trained networks and a SHA-256 manifest.
+Its source archives predate this Python package. Use the release for the model assets.
+The downloader verifies each file against the manifest packaged with the code and reuses verified local copies.
+
+| Network | 2× | 4× | 8× |
+| --- | --- | --- | --- |
+| SRGAN | `srgan-x2` | `srgan-x4` | `srgan-x8` |
+| SRResNet | `srresnet-x2` | `srresnet-x4` | `srresnet-x8` |
+| Discriminator | `discriminator-x2` | `discriminator-x4` | `discriminator-x8` |
+
+Use `srgan download all` to fetch every model into `results/pretrained_models/`.
+The generators upscale images. The discriminators score 96 × 96 RGB patches.
+
+## Evaluate
 
 ```shell
-$ bash ./scripts/download_datasets.sh Set5
+python scripts/prepare_set5.py
+srgan evaluate --config configs/srgan-x4.yaml
 ```
 
-## How Test and Train
+The data script verifies the [Set5 archives][set5] and creates paired images in `data/Set5/X{2,4,8}/{GT,LR}`.
+Use a fresh output directory. If those images already exist, go straight to evaluation.
 
-Both training and testing only need to modify yaml file.
+### Set5 results
 
-Set5 is used as the test benchmark in the project, and you can modify it by yourself.
+Measured on the released weights with PyTorch 2.9.1, CUDA 12.6 and an RTX 2080 Ti.
+Each score averages five images on the Y channel after a border crop equal to the scale.
 
-If you need to test the effect of the model, download the test dataset.
+| Scale | SRResNet PSNR (dB) | SRResNet SSIM | SRGAN PSNR (dB) | SRGAN SSIM |
+| --- | ---: | ---: | ---: | ---: |
+| 2× | 37.76 | 0.9583 | 37.70 | 0.9579 |
+| 4× | 32.16 | 0.8938 | 30.70 | 0.8629 |
+| 8× | 26.92 | 0.7706 | 26.85 | 0.7604 |
+
+The 2× and 4× inputs come from the published image pairs. The script synthesizes 8× inputs with antialiased bicubic downsampling.
+See [evaluation details](docs/experiments.md#evaluation-protocol) for the exact procedure and the validation-set caveat.
+
+## Train
+
+Install the training extra and prepare Set5 as above. Put your high-resolution training images in a local folder, then run the patch tool once.
 
 ```shell
-$ bash ./scripts/download_datasets.sh Set5
+python -m pip install -e ".[train]"
+python scripts/split_images.py images
+srgan train --config configs/srresnet-x4.yaml
 ```
 
-### Test srgan_x4
+For adversarial fine-tuning, set `initial_weights` in the SRGAN recipe to your exported SRResNet generator,
+or use the published initialization supplied by the recipe.
 
 ```shell
-$ python3 test.py --config_path ./configs/test/SRGAN_x4-ImageNet-Set5.yaml
+srgan download srresnet-x4
+srgan train --config configs/srgan-x4.yaml
 ```
 
-### Test srresnet_x4
+The first SRGAN run loads ImageNet VGG19 weights through TorchVision.
+Each new experiment gets a directory under `results/train/`.
+See the [experiment guide](docs/experiments.md) for checkpoint selection, resuming, custom data and TensorBoard.
 
-```shell
-$ python3 test.py --config_path ./configs/test/SRResNet_x4-ImageNet-Set5.yaml
+## Python API
+
+```python
+from srgan import Predictor, evaluate
+
+predictor = Predictor("results/pretrained_models/srgan-x4.pt")
+predictor.predict("figure/comic.png", "results/comic-x4.png")
+scores = evaluate("configs/srgan-x4.yaml")
+print(scores)
 ```
 
-### Train srresnet_x4
+Call `predictor(image)` directly for a NumPy array in OpenCV BGR order, uint8, HWC.
+The returned image uses the same conventions. The network itself uses normalized RGB tensors in NCHW order.
 
-First, the dataset image is split into several small images to reduce IO and keep the batch image size uniform.
-
-```shell
-$ python3 ./scripts/split_images.py
-```
-
-Then, run the following commands to train the model
-
-```shell
-$ python3 train_net.py --config_path ./configs/train/SRResNet_x4-ImageNet.yaml
-```
-
-### Resume train srresnet_x4
-
-Modify the `./configs/train/SRResNet_x4-ImageNet.yaml` file.
-
-- line 33: `RESUMED_G_MODEL` change to `./samples/SRResNet_x4-ImageNet/g_epoch_xxx.pth.tar`.
-
-```shell
-$ python3 train_net.py --config_path ./configs/train/SRResNet_x4-ImageNet.yaml
-```
-
-### Train srgan_x4
-
-```shell
-$ python3 train_gan.py --config_path ./configs/train/SRGAN_x4-ImageNet.yaml
-```
-
-### Resume train srgan_x4
-
-Modify the `./configs/train/SRGAN_x4-ImageNet.yaml` file.
-
-- line 38: `PRETRAINED_G_MODEL` change to `./results/SRResNet_x4-ImageNet/g_last.pth.tar`.
-- line 40: `RESUMED_G_MODEL` change to `./samples/SRGAN_x4-ImageNet/g_epoch_xxx.pth.tar`.
-- line 41: `RESUMED_D_MODEL` change to `./samples/SRGAN_x4-ImageNet/d_epoch_xxx.pth.tar`.
-
-```shell
-$ python3 train_gan.py --config_path ./configs/train/SRGAN_x4-ImageNet.yaml
-```
-
-## Result
-
-Source of original paper results: [https://arxiv.org/pdf/1609.04802v5.pdf](https://arxiv.org/pdf/1609.04802v5.pdf)
-
-In the following table, the psnr value in `()` indicates the result of the project, and `-` indicates no test.
-
-| Set5 | Scale |      SRResNet      |       SRGAN        |
-|:----:|:-----:|:------------------:|:------------------:|
-| PSNR |   4   |  32.05(**32.16**)  |  29.40(**30.67**)  |
-| SSIM |   4   | 0.9019(**0.8938**) | 0.8472(**0.8627**) |
-
-| Set14 | Scale |      SRResNet      |       SRGAN        |
-|:-----:|:-----:|:------------------:|:------------------:|
-| PSNR  |   4   |  28.49(**28.57**)  |  26.02(**27.12**)  |
-| SSIM  |   4   | 0.8184(**0.7815**) | 0.7397(**0.7321**) |
-
-| BSD100 | Scale |      SRResNet      |       SRGAN        |
-|:------:|:-----:|:------------------:|:------------------:|
-|  PSNR  |   4   |  27.58(**27.56**)  |  25.16(**26.22**)  |
-|  SSIM  |   4   | 0.7620(**0.7367**) | 0.6688(**0.6867**) |
-
-```bash
-# If you do not train the model yourself, you can download the model weights and test them.
-$ bash ./scripts/download_weights.sh SRGAN_x4-ImageNet
-$ python3 ./inference.py
-```
-
-Input:
-
-<span align="center"><img width="240" height="360" src="figure/comic.png"/></span>
-
-Output:
-
-<span align="center"><img width="240" height="360" src="figure/sr_comic.png"/></span>
-
-```text
-Build `srresnet_x4` model successfully.
-Load `srresnet_x4` model weights `SRGAN-PyTorch/results/pretrained_models/SRGAN_x4-ImageNet.pth.tar` successfully.
-SR image save to `./figure/sr_comic.png`
-```
-
-## Contributing
-
-If you find a bug, create a GitHub issue, or even better, submit a pull request. Similarly, if you have questions, simply post them as GitHub issues.
-
-I look forward to seeing what the community does with these models!
-
-## Credit
-
-### Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network
-
-_Christian Ledig, Lucas Theis, Ferenc Huszar, Jose Caballero, Andrew Cunningham, Alejandro Acosta, Andrew Aitken, Alykhan Tejani, Johannes Totz, Zehan
-Wang, Wenzhe Shi_ <br>
-
-**Abstract** <br>
-Despite the breakthroughs in accuracy and speed of single image super-resolution using faster and deeper convolutional neural networks, one central
-problem remains largely unsolved: how do we recover the finer texture details when we super-resolve at large upscaling factors? The behavior of
-optimization-based super-resolution methods is principally driven by the choice of the objective function. Recent work has largely focused on
-minimizing the mean squared reconstruction error. The resulting estimates have high peak signal-to-noise ratios, but they are often lacking
-high-frequency details and are perceptually unsatisfying in the sense that they fail to match the fidelity expected at the higher resolution. In this
-paper, we present SRGAN, a generative adversarial network (GAN) for image super-resolution (SR). To our knowledge, it is the first framework capable
-of inferring photo-realistic natural images for 4x upscaling factors. To achieve this, we propose a perceptual loss function which consists of an
-adversarial loss and a content loss. The adversarial loss pushes our solution to the natural image manifold using a discriminator network that is
-trained to differentiate between the super-resolved images and original photo-realistic images. In addition, we use a content loss motivated by
-perceptual similarity instead of similarity in pixel space. Our deep residual network is able to recover photo-realistic textures from heavily
-downsampled images on public benchmarks. An extensive mean-opinion-score (MOS) test shows hugely significant gains in perceptual quality using SRGAN.
-The MOS scores obtained with SRGAN are closer to those of the original high-resolution images than to those obtained with any state-of-the-art method.
-
-[[Paper]](https://arxiv.org/pdf/1609.04802v5.pdf)
+## Citation
 
 ```bibtex
-@InProceedings{srgan,
-    author = {Christian Ledig, Lucas Theis, Ferenc Huszar, Jose Caballero, Andrew Cunningham, Alejandro Acosta, Andrew Aitken, Alykhan Tejani, Johannes Totz, Zehan Wang, Wenzhe Shi},
-    title = {Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network},
-    booktitle = {arXiv},
-    year = {2016}
+@inproceedings{ledig2017srgan,
+  author = {Christian Ledig and Lucas Theis and Ferenc Huszár and Jose Caballero and Andrew Cunningham
+            and Alejandro Acosta and Andrew Aitken and Alykhan Tejani and Johannes Totz and Zehan Wang and Wenzhe Shi},
+  title = {Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network},
+  booktitle = {IEEE Conference on Computer Vision and Pattern Recognition},
+  year = {2017}
 }
 ```
+
+The project is distributed under the [Apache License 2.0](LICENSE).
+
+[paper]: https://arxiv.org/abs/1609.04802
+[release]: https://github.com/Lornatang/SRGAN-PyTorch/releases/tag/v1.0.0
+[set5]: https://huggingface.co/datasets/eugenesiow/Set5

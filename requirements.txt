@@ -1,7 +1,0 @@
-opencv-python
-numpy
-tqdm
-torch
-PyYAML
-torchvision
-natsort

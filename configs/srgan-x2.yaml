@@ -1,0 +1,13 @@
+stage: srgan
+scale: 2
+train_dir: data/train
+validation_dir: data/Set5/X2
+epochs: 18
+batch_size: 16
+patch_size: 96
+learning_rate: 0.0001
+adam_eps: 0.0001
+initial_weights: results/pretrained_models/srresnet-x2.pt
+lr_milestones: [9]
+content_weight: 1.0
+adversarial_weight: 0.001

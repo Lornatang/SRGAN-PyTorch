@@ -11,105 +11,69 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import multiprocessing
-import os
-import sys
+"""Build lossless fixed-size training patches from a local image directory."""
+
+import argparse
+from pathlib import Path
 
 import cv2
-import numpy as np
-from tqdm import tqdm
+
+from srgan.utils.image import image_paths, write_image
 
 
-def main():
-    args = {
-        "inputs_dir": "./data/ImageNet",  # Path to input image directory.
-        "output_dir": "./data/ImageNet_train_GT_sub",  # Path to generator image directory.
-        "crop_size": 128,  # Crop image size from raw image.
-        "step": 64,  # Step size of sliding window.
-        "thresh_size": 0,  # Threshold size. If the remaining image is less than the threshold, it will not be cropped.
-        "num_workers": 10  # How many threads to open at the same time.
-    }
-    split_images(args)
-
-    # args = {
-    #     "inputs_dir": "./data/DIV2K_train_HR",  # Path to input image directory.
-    #     "output_dir": "./data/DIV2K_train_GT_sub",  # Path to generator image directory.
-    #     "crop_size": 128,  # Crop image size from raw image.
-    #     "step": 64,  # Step size of sliding window.
-    #     "thresh_size": 0,  # Threshold size. If the remaining image is less than the threshold, it will not be cropped.
-    #     "num_workers": 10  # How many threads to open at the same time.
-    # }
-    # split_images(args)
-
-
-def split_images(args: dict):
-    """Split the image into multiple small images.
+def _starts(length: int, size: int, stride: int) -> list[int]:
+    """Place the final patch flush with the image edge.
 
     Args:
-        args (dict): Custom parameter dictionary.
+        length: Size of the source axis.
+        size: Patch width or height.
+        stride: Distance between patch starts.
 
+    Returns:
+        Sorted coordinates without duplicate edge patches.
     """
-
-    inputs_dir = args["inputs_dir"]
-    output_dir = args["output_dir"]
-    num_workers = args["num_workers"]
-
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-        print(f"Create {output_dir} successful.")
-    else:
-        print(f"{output_dir} already exists.")
-        sys.exit(1)
-
-    # Get all image paths
-    image_file_paths = os.listdir(inputs_dir)
-
-    # Splitting images with multiple threads
-    progress_bar = tqdm(total=len(image_file_paths), unit="image", desc="Split image")
-    workers_pool = multiprocessing.Pool(num_workers)
-    for image_file_path in image_file_paths:
-        workers_pool.apply_async(worker, args=(image_file_path, args), callback=lambda arg: progress_bar.update(1))
-    workers_pool.close()
-    workers_pool.join()
-    progress_bar.close()
-    print("Split image successful.")
+    return [*range(0, length - size, stride), length - size]
 
 
-def worker(image_file_path: str, args: dict):
-    """Split the image into multiple small images.
+def split_images(source: Path, output: Path, size: int, stride: int) -> None:
+    """Write RGB training patches without overwriting an existing dataset.
 
     Args:
-        image_file_path (str): Image file path.
-        args (dict): Custom parameter dictionary.
-
+        source: Directory of high-resolution training images.
+        output: New directory for PNG patches.
+        size: Square patch side in pixels.
+        stride: Distance between neighboring crops.
     """
+    if not 0 < stride <= size:
+        raise ValueError("Require 0 < stride <= size")
+    paths = image_paths(source)
+    output.mkdir(parents=True)
+    count = 0
+    for path in paths:
+        image = cv2.imread(str(path))
+        if image is None:
+            raise ValueError(f"Cannot read image: {path}")
+        height, width = image.shape[:2]
+        if min(height, width) < size:
+            continue
+        for top in _starts(height, size, stride):
+            for left in _starts(width, size, stride):
+                count += 1
+                write_image(output / f"{count:09d}.png", image[top : top + size, left : left + size])
+    if not count:
+        raise ValueError("No training images were large enough for the patch size")
+    print(f"Wrote {count} patches to {output}")
 
-    inputs_dir = args["inputs_dir"]
-    output_dir = args["output_dir"]
-    crop_size = args["crop_size"]
-    step = args["step"]
-    thresh_size = args["thresh_size"]
 
-    image_name, extension = os.path.splitext(os.path.basename(image_file_path))
-    image = cv2.imread(os.path.join(inputs_dir, image_file_path), cv2.IMREAD_UNCHANGED)
-
-    image_height, image_width = image.shape[0:2]
-    image_height_space = np.arange(0, image_height - crop_size + 1, step)
-    if image_height - (image_height_space[-1] + crop_size) > thresh_size:
-        image_height_space = np.append(image_height_space, image_height - crop_size)
-    image_width_space = np.arange(0, image_width - crop_size + 1, step)
-    if image_width - (image_width_space[-1] + crop_size) > thresh_size:
-        image_width_space = np.append(image_width_space, image_width - crop_size)
-
-    index = 0
-    for h in image_height_space:
-        for w in image_width_space:
-            index += 1
-            # Crop
-            crop_image = image[h: h + crop_size, w:w + crop_size, ...]
-            crop_image = np.ascontiguousarray(crop_image)
-            # Save image
-            cv2.imwrite(os.path.join(output_dir, f"{image_name}_{index:04d}{extension}"), crop_image)
+def main() -> None:
+    """Parse image preparation arguments and create training crops."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--output", type=Path, default=Path("data/train"))
+    parser.add_argument("--size", type=int, default=128)
+    parser.add_argument("--stride", type=int, default=64)
+    args = parser.parse_args()
+    split_images(args.source, args.output, args.size, args.stride)
 
 
 if __name__ == "__main__":

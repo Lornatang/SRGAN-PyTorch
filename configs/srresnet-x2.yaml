@@ -1,0 +1,9 @@
+stage: srresnet
+scale: 2
+train_dir: data/train
+validation_dir: data/Set5/X2
+epochs: 90
+batch_size: 16
+patch_size: 96
+learning_rate: 0.0001
+adam_eps: 0.0001

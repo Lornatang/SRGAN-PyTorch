@@ -130,6 +130,6 @@ dmypy.json
 .DS_Store
 
 # Program run create directory.
-data
-results
-samples
+/data/
+/results/
+.ruff_cache/

@@ -1,0 +1,91 @@
+# Copyright Larry. All Rights Reserved.
+# Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ==============================================================================
+"""Full-reference PSNR and SSIM for super-resolution evaluation."""
+
+from functools import lru_cache
+
+import torch
+from torch import Tensor
+from torch.nn import functional as F
+
+
+@lru_cache(maxsize=1)
+def _gaussian_window() -> Tensor:
+    """Build the normalized 11 by 11 SSIM window with standard deviation 1.5.
+
+    Returns:
+        A single-channel convolution kernel on the CPU.
+    """
+    offsets = torch.arange(-5, 6, dtype=torch.float64).square()
+    weights = torch.exp(-(offsets[:, None] + offsets) / (2 * 1.5**2))
+    return (weights / weights.sum()).float()
+
+
+def _ssim(x: Tensor, y: Tensor) -> Tensor:
+    """Measure structural similarity using quantized pixel intensities.
+
+    Args:
+        x: Predicted image batch in [0, 1].
+        y: Target image batch in [0, 1].
+
+    Returns:
+        One SSIM score per image, including negative correlations.
+    """
+    x, y = (x * 255).round(), (y * 255).round()
+    channels = x.size(1)
+    window = _gaussian_window().to(x).expand(channels, 1, 11, 11)
+
+    def smooth(value: Tensor) -> Tensor:
+        """Compute local means independently for each channel.
+
+        Args:
+            value: Per-pixel intensity or product.
+
+        Returns:
+            Gaussian-weighted means over valid windows.
+        """
+        return F.conv2d(value, window, groups=channels)
+
+    mx, my = smooth(x), smooth(y)
+    vx, vy = smooth(x * x) - mx.square(), smooth(y * y) - my.square()
+    covariance = smooth(x * y) - mx * my
+    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    luminance = (2 * mx * my + c1) / (mx.square() + my.square() + c1)
+    contrast = (2 * covariance + c2) / (vx + vy + c2)
+    return (luminance * contrast).mean((1, 2, 3))
+
+
+def image_quality(sr: Tensor, gt: Tensor, border: int, y_only: bool = True) -> tuple[Tensor, Tensor]:
+    """Measure PSNR and SSIM after optional BT.601 luminance conversion.
+
+    Args:
+        sr: Predicted RGB images, NCHW in [0, 1].
+        gt: Corresponding ground truth images.
+        border: Pixels removed from each edge before evaluation.
+        y_only: Evaluate luminance instead of the three RGB channels.
+
+    Returns:
+        Two vectors of per-image PSNR and SSIM scores.
+    """
+    if sr.shape != gt.shape or sr.ndim != 4 or sr.size(1) != 3:
+        raise ValueError("Expected matching batches of RGB images")
+    if border < 0 or min(sr.shape[-2:]) < 2 * border + 11:
+        raise ValueError("SSIM requires at least 11x11 pixels after cropping")
+    if border:
+        sr, gt = (image[..., border:-border, border:-border] for image in (sr, gt))
+    if y_only:
+        weights = sr.new_tensor([[65.481], [128.553], [24.966]])
+        sr, gt = (((image.permute(0, 2, 3, 1) @ weights).permute(0, 3, 1, 2) + 16) / 255 for image in (sr, gt))
+    mse = ((sr - gt).square() + 1e-8).mean((1, 2, 3))
+    return 10 * torch.log10(1 / mse), _ssim(sr, gt)
