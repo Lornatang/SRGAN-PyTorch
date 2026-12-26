@@ -35,7 +35,7 @@ class Config:
     scale: int = 4
     channels: int = 64
     blocks: int = 16
-    train_dir: str = "data/train"
+    train_dir: str = "datasets/train"
     validation_dir: str = ""
     initial_weights: str | None = None
     epochs: int = 90
@@ -68,7 +68,7 @@ class Config:
         if self.scale not in (2, 4, 8) or self.patch_size % self.scale:
             raise ValueError("scale must be 2, 4 or 8 and divide patch_size")
         if self.validation_dir == "":
-            object.__setattr__(self, "validation_dir", f"data/Set5/X{self.scale}")
+            object.__setattr__(self, "validation_dir", f"datasets/Set5/X{self.scale}")
         for name in ("train_dir", "validation_dir", "initial_weights"):
             path = getattr(self, name)
             if name == "initial_weights" and path is None:

@@ -8,7 +8,7 @@ The [Config definition](../srgan/config.py) contains the complete field list and
 The 4× recipes use the following layout.
 
 ```text
-data/
+datasets/
   train/
     0001.png
     0002.png
@@ -24,7 +24,7 @@ data/
 - `train_dir` contains high-resolution images only. Provide at least `batch_size` images of the same dimensions.
   Each side must be at least `patch_size` pixels and divisible by `scale`. The default recipes accept 128 × 128 patches.
 - `validation_dir` contains matching files in `LR` and `GT`. Each target must be `scale` times as wide and as tall as its input.
-  Use `data/Set5/X2/`, `data/Set5/X4/` or `data/Set5/X8/` for the corresponding recipe.
+  Use `datasets/Set5/X2/`, `datasets/Set5/X4/` or `datasets/Set5/X8/` for the corresponding recipe.
 - Use a separate validation set for model selection if you need a held-out test score.
   The example recipes use Set5 for both validation and reporting, so these results are descriptive benchmarks.
 

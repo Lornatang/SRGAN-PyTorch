@@ -1,7 +1,7 @@
 stage: srresnet
 scale: 2
-train_dir: data/train
-validation_dir: data/Set5/X2
+train_dir: datasets/train
+validation_dir: datasets/Set5/X2
 epochs: 90
 batch_size: 16
 patch_size: 96

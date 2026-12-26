@@ -32,6 +32,8 @@ def test_recipe(stage, scale):
     config = load_config(ROOT / "configs" / f"{stage}-x{scale}.yaml")
     assert config.scale == scale and config.stage == stage
     assert config.name == f"{stage}-x{scale}"
+    assert config.train_dir == "datasets/train"
+    assert config.validation_dir == f"datasets/Set5/X{scale}"
     assert config.epochs == (90 if stage == "srresnet" else 18)
     assert config.adam_eps == (1e-8 if scale == 4 else 1e-4)
     assert config.patch_size % scale == 0
@@ -76,11 +78,13 @@ def test_artifact_locations():
     assert Path(config.initial_weights) == PRETRAINED_DIR / "srresnet-x4.pt"
 
 
-def test_default_validation_data_matches_magnification():
-    """Select the matching Set5 directory for a programmatic configuration."""
+def test_default_dataset_paths():
+    """Use the datasets directory for training and scale-specific validation."""
     from srgan import Config
 
-    assert Path(Config(scale=8).validation_dir) == Path("data/Set5/X8")
+    config = Config(scale=8)
+    assert config.train_dir == "datasets/train"
+    assert config.validation_dir == "datasets/Set5/X8"
 
 
 @pytest.mark.parametrize("name", ["amp", "learning_rate", "content_weight", "ema_decay"])

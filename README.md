@@ -46,7 +46,7 @@ The generators upscale images. The discriminators score 96 × 96 RGB patches.
 
 ## Evaluate
 
-For the 4× recipe, put low-resolution images in `data/Set5/X4/LR/` and matching targets in `data/Set5/X4/GT/`.
+For the 4× recipe, put low-resolution images in `datasets/Set5/X4/LR/` and matching targets in `datasets/Set5/X4/GT/`.
 Each pair must have the same file name. See the [data layout](docs/experiments.md#inputs) for dimensions and other scales.
 
 ```shell
@@ -69,7 +69,7 @@ See [evaluation details](docs/experiments.md#evaluation-protocol) for the exact 
 
 ## Train
 
-Put uniformly sized high-resolution training images in `data/train/` and validation pairs in the [folders above](#evaluate).
+Put uniformly sized high-resolution training images in `datasets/train/` and validation pairs in the [folders above](#evaluate).
 Install the training extra and start training.
 
 ```shell

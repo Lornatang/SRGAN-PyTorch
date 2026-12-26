@@ -1,7 +1,7 @@
 stage: srgan
 scale: 4
-train_dir: data/train
-validation_dir: data/Set5/X4
+train_dir: datasets/train
+validation_dir: datasets/Set5/X4
 epochs: 18
 batch_size: 16
 patch_size: 96
