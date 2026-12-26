@@ -63,11 +63,15 @@ Each file is written through a temporary file on the same volume and replaced af
 
 ## Resume
 
-Set the total target `epochs` in your recipe. Resuming continues from the next epoch in the same directory.
-Replace `RUN` below with the actual timestamp printed by training.
+Training updates `last.pt` after each completed validation. If you stop partway through an epoch,
+resuming repeats that epoch from the beginning. Wait for the first `last.pt` before stopping.
+Copy it to a separate file if you want to keep a particular epoch.
+
+Replace `RUN` with the timestamp of your experiment. Use its saved `config.yaml` to continue in the same directory.
+Set `epochs` to the total target. For example, to train five more epochs after completing ten, set `epochs: 15`.
 
 ```shell
-srgan train --config configs/srgan-x4.yaml --resume results/train/srgan-x4/RUN/last.pt
+srgan train --config results/train/srgan-x4/RUN/config.yaml --resume results/train/srgan-x4/RUN/last.pt
 srgan evaluate --config configs/srgan-x4.yaml --weights results/train/srgan-x4/RUN/best.pt
 ```
 

@@ -13,12 +13,12 @@ The installation includes the `srgan` command. You can also use `python -m srgan
 ```shell
 python -m pip install -e .
 srgan download srgan-x4
-srgan predict --input figure/comic.png --output results/comic-x4.png
+srgan predict --input assets/comic.png --output results/comic-x4.png
 ```
 
 | Input | SRGAN 4× |
 | :---: | :---: |
-| <img src="figure/comic.png" width="180" alt="Input comic"> | <img src="figure/sr_comic.png" width="180" alt="Upscaled comic"> |
+| <img src="assets/comic.png" width="180" alt="Input comic"> | <img src="assets/sr_comic.png" width="180" alt="Upscaled comic"> |
 
 Prediction selects CUDA when available. Use `--device cpu` for the CPU or `--device cuda:1` to select a GPU.
 Add `--half` for half-precision CUDA prediction. Pass two directory paths to process a folder.
@@ -86,8 +86,9 @@ srgan train --config configs/srgan-x4.yaml
 ```
 
 The first SRGAN run loads ImageNet VGG19 weights through TorchVision.
-Each new experiment gets a directory under `results/train/`.
-See the [experiment guide](docs/experiments.md) for checkpoint selection, resuming, custom data and TensorBoard.
+After each epoch and validation, training replaces `last.pt` in the run directory under `results/train/`.
+Use [`--resume` with this checkpoint](docs/experiments.md#resume) to continue from the next epoch.
+See the [experiment guide](docs/experiments.md) for checkpoint selection, custom data and TensorBoard.
 
 ## Python API
 
@@ -95,7 +96,7 @@ See the [experiment guide](docs/experiments.md) for checkpoint selection, resumi
 from srgan import Predictor, evaluate
 
 predictor = Predictor("results/pretrained_models/srgan-x4.pt")
-predictor.predict("figure/comic.png", "results/comic-x4.png")
+predictor.predict("assets/comic.png", "results/comic-x4.png")
 scores = evaluate("configs/srgan-x4.yaml")
 print(scores)
 ```
