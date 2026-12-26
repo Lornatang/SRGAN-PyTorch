@@ -11,7 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-from .dataset import ImageDataset
-from .transforms import augment
+from .dataset import PairedDataset, TrainingDataset
 
-__all__ = ["ImageDataset", "augment"]
+__all__ = ["PairedDataset", "TrainingDataset"]

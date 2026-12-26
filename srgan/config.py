@@ -27,8 +27,8 @@ TRAIN_DIR = Path("results/train")
 class Config:
     """Specify a training stage and its data, optimization and runtime settings.
 
-    All paths are relative to the working directory. Validation images live in
-    matching LR and GT subdirectories under validation_dir.
+    Relative paths resolve from the working directory. Each validation root
+    contains matching lr and gt folders under the selected scale directory.
     """
 
     stage: str = "srresnet"
@@ -36,7 +36,7 @@ class Config:
     channels: int = 64
     blocks: int = 16
     train_dir: str = "datasets/ImageNet"
-    validation_dir: str = ""
+    validation_dirs: tuple[str, ...] = ("datasets/Set5", "datasets/Set14")
     initial_weights: str | None = None
     epochs: int = 90
     batch_size: int = 16
@@ -67,9 +67,14 @@ class Config:
                 raise ValueError(f"{name} must be an integer >= {minimum}")
         if self.scale not in (2, 4, 8) or self.patch_size % self.scale:
             raise ValueError("scale must be 2, 4 or 8 and divide patch_size")
-        if self.validation_dir == "":
-            object.__setattr__(self, "validation_dir", f"datasets/Set5/X{self.scale}")
-        for name in ("train_dir", "validation_dir", "initial_weights"):
+        if not isinstance(self.validation_dirs, (list, tuple)) or not self.validation_dirs:
+            raise ValueError("validation_dirs must list at least one dataset root")
+        if any(not isinstance(root, str) or Path(root).name.strip() in ("", "..") for root in self.validation_dirs):
+            raise ValueError("validation_dirs must contain named dataset directories")
+        if len({Path(root).name.casefold() for root in self.validation_dirs}) != len(self.validation_dirs):
+            raise ValueError("validation_dirs must have unique dataset names")
+        object.__setattr__(self, "validation_dirs", tuple(self.validation_dirs))
+        for name in ("train_dir", "initial_weights"):
             path = getattr(self, name)
             if name == "initial_weights" and path is None:
                 continue

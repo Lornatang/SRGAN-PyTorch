@@ -33,7 +33,7 @@ def test_recipe(stage, scale):
     assert config.scale == scale and config.stage == stage
     assert config.name == f"{stage}-x{scale}"
     assert config.train_dir == "datasets/ImageNet"
-    assert config.validation_dir == f"datasets/Set5/X{scale}"
+    assert config.validation_dirs == ("datasets/Set5", "datasets/Set14")
     assert config.epochs == (90 if stage == "srresnet" else 18)
     assert config.adam_eps == (1e-8 if scale == 4 else 1e-4)
     assert config.patch_size % scale == 0
@@ -84,7 +84,20 @@ def test_default_dataset_paths():
 
     config = Config(scale=8)
     assert config.train_dir == "datasets/ImageNet"
-    assert config.validation_dir == "datasets/Set5/X8"
+    assert config.validation_dirs == ("datasets/Set5", "datasets/Set14")
+
+
+@pytest.mark.parametrize("directories", [[], [" "], [None], [".."], "Set5", {"Set5": "data"}, ["a/Set5", "b/set5"]])
+def test_invalid_validation_directories(directories):
+    """Reject empty or ambiguous validation sets before training.
+
+    Args:
+        directories: Invalid dataset roots or colliding dataset names.
+    """
+    from srgan import Config
+
+    with pytest.raises(ValueError, match="validation_dirs"):
+        Config(validation_dirs=directories)
 
 
 @pytest.mark.parametrize("name", ["amp", "learning_rate", "content_weight", "ema_decay"])

@@ -14,40 +14,24 @@
 import random
 
 from torch import Tensor
+from torch.nn import functional as F
 
 
-def augment(lr: Tensor, gt: Tensor, crop_size: int, scale: int) -> tuple[Tensor, Tensor]:
-    """Apply the same crop, rotation and flips to both resolutions.
+def random_patch(image: Tensor, size: int) -> Tensor:
+    """Sample a square crop with a random rotation and optional flip.
 
     Args:
-        lr: Low-resolution batch.
-        gt: Corresponding high-resolution batch.
-        crop_size: Width and height of the ground truth crop.
-        scale: Ratio of target to input resolution.
+        image: Normalized RGB tensor in CHW order.
+        size: Target patch height and width.
 
     Returns:
-        Aligned low- and high-resolution batches.
+        An augmented patch, extending edge pixels on undersized axes.
     """
-    size = crop_size // scale
-    height, width = lr.shape[-2:]
-    if crop_size % scale or size < 1 or size > min(height, width):
-        raise ValueError("crop_size must fit the image and be divisible by scale")
-    top, left = random.randint(0, height - size), random.randint(0, width - size)
-    turns = random.randrange(4)
-    axes = [axis for axis in (-2, -1) if random.random() > 0.5]
-
-    def transform(image: Tensor, factor: int) -> Tensor:
-        """Transform one resolution using the shared random choices.
-
-        Args:
-            image: Source batch.
-            factor: Pixels per low-resolution pixel.
-
-        Returns:
-            The transformed crop.
-        """
-        crop = image[..., top * factor : (top + size) * factor, left * factor : (left + size) * factor]
-        rotated = crop.rot90(turns, (-2, -1))
-        return rotated.flip(axes) if axes else rotated
-
-    return transform(lr, 1), transform(gt, scale)
+    height, width = image.shape[-2:]
+    if min(height, width) < size:
+        image = F.pad(image, (0, max(0, size - width), 0, max(0, size - height)), mode="replicate")
+    top = random.randint(0, image.shape[-2] - size)
+    left = random.randint(0, image.shape[-1] - size)
+    patch = image[:, top : top + size, left : left + size]
+    patch = patch.rot90(random.randrange(4), (-2, -1))
+    return patch.flip(-1) if random.random() < 0.5 else patch

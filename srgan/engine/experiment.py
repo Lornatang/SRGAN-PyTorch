@@ -17,6 +17,7 @@ import platform
 import subprocess
 from dataclasses import asdict
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch
 import torchvision
@@ -24,6 +25,11 @@ import yaml
 
 from srgan.config import Config
 from srgan.utils.checkpoint import Progress
+
+if TYPE_CHECKING:
+    from torch.utils.tensorboard import SummaryWriter
+
+    from .evaluator import Evaluation
 
 
 def record_run(run: Path, config: Config, device: torch.device) -> None:
@@ -53,14 +59,22 @@ def record_run(run: Path, config: Config, device: torch.device) -> None:
     (run / "config.yaml").write_text(yaml.safe_dump(asdict(config), sort_keys=False), encoding="utf-8")
 
 
-def record_epoch(run: Path, progress: Progress) -> None:
-    """Append validation results to the run history.
+def record_epoch(run: Path, progress: Progress, evaluation: "Evaluation", tensorboard: "SummaryWriter") -> None:
+    """Report the same validation scores to the console, TensorBoard and CSV.
 
     Args:
         run: Experiment directory.
-        progress: Completed epoch and running best scores.
+        progress: Completed epoch, dataset averages and running best scores.
+        evaluation: Per-dataset scores and their equally weighted means.
+        tensorboard: Event writer for the current run.
     """
     row = asdict(progress)
+    for name, scores in [*evaluation["datasets"].items(), (None, evaluation["mean"])]:
+        for metric, value in scores.items():
+            key = f"{name}/{metric}" if name else metric
+            row[key] = value
+            tensorboard.add_scalar(f"validation/{key}", value, progress.epoch)
+        print(f"Epoch {progress.epoch} {name or 'Mean'} PSNR {scores['psnr']:.4f} SSIM {scores['ssim']:.6f}")
     with (run / "metrics.csv").open("a", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(row))
         if handle.tell() == 0:

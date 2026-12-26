@@ -25,13 +25,13 @@ from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader
 
 from srgan.config import TRAIN_DIR, Config, load_config
-from srgan.data import ImageDataset, augment
+from srgan.data import TrainingDataset
 from srgan.losses import ContentLoss
 from srgan.models import Discriminator, Generator
 from srgan.utils.checkpoint import Progress, load_weights, restore_checkpoint, save_checkpoint, save_weights
 from srgan.utils.runtime import resolve_device
 
-from .evaluator import score, validation_loader
+from .evaluator import score, validation_loaders
 from .experiment import record_epoch, record_run
 
 
@@ -45,7 +45,7 @@ def training_loader(config: Config, device: torch.device) -> DataLoader:
     Returns:
         A shuffled training loader.
     """
-    dataset = ImageDataset(Path(config.train_dir), config.scale)
+    dataset = TrainingDataset(Path(config.train_dir), config.scale, config.patch_size)
     if len(dataset) < config.batch_size:
         raise ValueError("Training images must fill at least one batch")
     return DataLoader(
@@ -54,7 +54,6 @@ def training_loader(config: Config, device: torch.device) -> DataLoader:
         shuffle=True,
         num_workers=config.workers,
         pin_memory=device.type == "cuda",
-        persistent_workers=config.workers > 0,
         drop_last=True,
     )
 
@@ -153,7 +152,6 @@ class Trainer:
         """
         cfg = self.config
         gan = cfg.stage == "srgan"
-        lr, gt = augment(lr, gt, cfg.patch_size, cfg.scale)
         with torch.autocast(self.device.type, enabled=self.amp):
             sr = self.generator(lr)
             losses = {"pixel": cfg.pixel_weight * F.mse_loss(sr, gt)}
@@ -179,12 +177,12 @@ class Trainer:
         self.progress.step += 1
         return {name: value.detach() for name, value in losses.items()}
 
-    def fit(self, training: DataLoader, validation: DataLoader, run: Path) -> None:
+    def fit(self, training: DataLoader, validation: dict[str, DataLoader], run: Path) -> None:
         """Train, validate and persist every completed epoch.
 
         Args:
             training: Shuffled training batches.
-            validation: Paired validation images.
+            validation: Paired images grouped by dataset name.
             run: Experiment directory.
         """
         from torch.utils.tensorboard import SummaryWriter
@@ -203,17 +201,14 @@ class Trainer:
                     if scheduler.optimizer in self.stepped:
                         scheduler.step()
                 metrics = score(self.generator, validation, self.config, self.device)
-                improved = self.progress.record(**metrics)
-                for name, measurement in metrics.items():
-                    writer.add_scalar(f"validation/{name}", measurement, self.progress.epoch)
-                print(f"Epoch {self.progress.epoch} PSNR {metrics['psnr']:.4f} SSIM {metrics['ssim']:.6f}")
+                improved = self.progress.record(**metrics["mean"])
                 save_weights(run / "generator.pt", self.generator)
                 if self.config.stage == "srgan":
                     save_weights(run / "discriminator.pt", self.discriminator)
                 if improved:
                     save_weights(run / "best.pt", self.generator)
                 save_checkpoint(run / "last.pt", self.progress, self.components, self.config.resume_settings())
-                record_epoch(run, self.progress)
+                record_epoch(run, self.progress, metrics, writer)
 
 
 def train(
@@ -241,7 +236,7 @@ def train(
     random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
     training = training_loader(cfg, target)
-    validation = validation_loader(cfg)
+    validation = validation_loaders(cfg)
     checkpoint = Path(resume) if resume else None
     trainer = Trainer(cfg, target, checkpoint, features)
     run = checkpoint.parent if checkpoint else Path(output) / cfg.name / datetime.now().strftime("%Y%m%d-%H%M%S-%f")

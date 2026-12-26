@@ -33,7 +33,7 @@ def main(argv: list[str] | None = None) -> None:
     models = [Path(name).stem for name in CHECKSUMS]
     download.add_argument("model", choices=[*models, "all"], help="A published model or all nine assets")
     training = commands.add_parser("train", help="Train or resume a model")
-    evaluation = commands.add_parser("evaluate", help="Measure PSNR and SSIM on paired images")
+    evaluation = commands.add_parser("evaluate", help="Measure PSNR and SSIM across the configured validation datasets")
     prediction = commands.add_parser("predict", help="Upscale a file or image directory")
     for command in (training, evaluation, prediction):
         command.add_argument("--device", default="auto", help="auto, cpu or a CUDA device such as cuda:0")
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> None:
         command.add_argument("--config", type=Path, required=True, help="YAML recipe")
     training.add_argument("--resume", type=Path, help="Continue a run from last.pt")
     evaluation.add_argument("--weights", type=Path, help="Override the recipe's published generator")
-    evaluation.add_argument("--output", type=Path, help="Also save predictions in this directory")
+    evaluation.add_argument("--output", type=Path, help="Save predictions in one subdirectory per dataset")
     prediction.add_argument("--weights", type=Path, default=PRETRAINED_DIR / "srgan-x4.pt", help="Standalone generator (default: srgan-x4.pt)")
     prediction.add_argument("--input", type=Path, required=True, help="Source file or directory")
     prediction.add_argument("--output", type=Path, required=True, help="Destination file or directory")

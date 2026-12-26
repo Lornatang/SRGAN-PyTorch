@@ -17,52 +17,115 @@ import pytest
 import torch
 
 
-def test_empty_and_unpaired_images_fail_early(tmp_path):
-    """Report an empty folder or a missing target before iteration.
+def test_empty_training_directory(tmp_path):
+    """Report an empty image folder before starting the first epoch.
 
     Args:
-        tmp_path: Isolated image directories.
+        tmp_path: Empty training directory.
     """
-    from srgan.data import ImageDataset
+    from srgan import Config
+    from srgan.engine.trainer import training_loader
 
-    lr, gt = tmp_path / "lr", tmp_path / "gt"
-    lr.mkdir()
-    gt.mkdir()
     with pytest.raises(ValueError, match="empty"):
-        ImageDataset(gt, 2)
-    cv2.imwrite(str(lr / "test.png"), np.zeros((16, 16, 3), np.uint8))
-    with pytest.raises(FileNotFoundError, match="test.png"):
-        ImageDataset(gt, 2, lr)
+        training_loader(Config(train_dir=str(tmp_path)), torch.device("cpu"))
 
 
-def test_dataset_rgb_and_degradation(tmp_path):
-    """Read normalized RGB and ignore non-image files.
+@pytest.mark.parametrize("missing", ["gt", "lr"])
+def test_unpaired_validation_images(tmp_path, missing):
+    """Reject unmatched names on either side instead of scoring a subset.
 
     Args:
-        tmp_path: Temporary training directory.
+        tmp_path: Validation directory.
+        missing: Side of the pair missing one file.
     """
-    from srgan.data import ImageDataset
+    from srgan import Config
+    from srgan.engine.evaluator import validation_loaders
 
-    image = np.full((64, 64, 3), [0, 127, 255], dtype=np.uint8)
-    cv2.imwrite(str(tmp_path / "a.png"), image)
+    for folder, side in [("gt", 64), ("lr", 16)]:
+        path = tmp_path / "Set5/x4" / folder
+        path.mkdir(parents=True)
+        image = np.zeros((side, side, 3), np.uint8)
+        assert cv2.imwrite(str(path / "paired.png"), image)
+        if folder != missing:
+            assert cv2.imwrite(str(path / "single.png"), image)
+    with pytest.raises(FileNotFoundError, match="single.png"):
+        validation_loaders(Config(validation_dirs=(str(tmp_path / "Set5"),)))
+
+
+def test_validation_preserves_fixed_images_and_checks_dimensions(tmp_path):
+    """Use the supplied LR pixels and reject an incorrectly sized pair.
+
+    Args:
+        tmp_path: Root of a synthetic x4 evaluation dataset.
+    """
+    from srgan import Config
+    from srgan.engine.evaluator import validation_loaders
+
+    root = tmp_path / "Set5/x4"
+    for folder, shape, value in [("gt", (64, 80), 0), ("lr", (16, 20), 255)]:
+        (root / folder).mkdir(parents=True)
+        assert cv2.imwrite(str(root / folder / "scene.png"), np.full((*shape, 3), value, np.uint8))
+    loader = validation_loaders(Config(validation_dirs=(str(root.parent),)))["Set5"]
+    sample = next(iter(loader))
+    assert sample["gt"].shape == (1, 3, 64, 80)
+    assert sample["gt"].count_nonzero() == 0
+    assert sample["lr"].min() == 1
+    assert cv2.imwrite(str(root / "lr/scene.png"), np.zeros((17, 20, 3), np.uint8))
+    with pytest.raises(ValueError, match="scene.png"):
+        next(iter(loader))
+
+
+@pytest.mark.parametrize("scale", [2, 4, 8])
+def test_training_crops_before_downsampling_and_batching(tmp_path, scale):
+    """Batch arbitrary originals, including a tiny image, as aligned RGB patches.
+
+    Args:
+        tmp_path: Directory of high-resolution originals.
+        scale: Magnification for this training run.
+    """
+    from srgan import Config
+    from srgan.data.degradation import downsample
+    from srgan.engine.trainer import training_loader
+
+    image = np.random.default_rng(4).integers(0, 256, (75, 103, 3), dtype=np.uint8)
+    small = np.full((1, 19, 3), [0, 127, 255], np.uint8)
+    assert cv2.imwrite(str(tmp_path / "photo.png"), image)
+    assert cv2.imwrite(str(tmp_path / "tiny.png"), small)
     (tmp_path / "README.txt").write_text("ignored")
-    data = ImageDataset(tmp_path, 4)
-    assert len(data) == 1
-    sample = data[0]
-    assert sample["lr"].shape == (3, 16, 16)
-    torch.testing.assert_close(sample["gt"][:, 0, 0], torch.tensor([1.0, 127 / 255, 0.0]))
-    torch.testing.assert_close(sample["lr"][:, 0, 0], torch.tensor([1.0, 127 / 255, 0.0]))
+    config = Config(train_dir=str(tmp_path), patch_size=64, scale=scale, workers=0, batch_size=2)
+    loader = training_loader(config, torch.device("cpu"))
+    batch = next(iter(loader))
+    assert sorted(batch["name"]) == ["photo.png", "tiny.png"]
+    assert batch["gt"].shape == (2, 3, 64, 64)
+    assert batch["lr"].shape == (2, 3, 64 // scale, 64 // scale)
+    for gt, lr in zip(batch["gt"], batch["lr"], strict=True):
+        torch.testing.assert_close(lr, downsample(gt, scale))
+    rgb = torch.tensor([1.0, 127 / 255, 0.0]).view(3, 1, 1)
+    torch.testing.assert_close(batch["gt"][batch["name"].index("tiny.png")], rgb.expand(3, 64, 64))
 
 
-def test_augmentation_stays_aligned():
-    """Keep the same scene in both crops after rotation and flipping."""
-    from srgan.data import augment
+def test_training_samples_fresh_crops(tmp_path):
+    """Sample different source pixels on repeated reads of the same image.
 
-    lr = torch.arange(144).reshape(1, 1, 12, 12)
-    gt = lr.repeat_interleave(4, -2).repeat_interleave(4, -1)
-    source, target = augment(lr, gt, 32, 4)
-    torch.testing.assert_close(target[:, :, ::4, ::4], source)
-    assert target.shape[-2:] == (32, 32)
+    Args:
+        tmp_path: Directory with an image encoding pixel coordinates.
+    """
+    import random
+
+    from srgan import Config
+    from srgan.engine.trainer import training_loader
+
+    ramp = np.arange(200, dtype=np.uint8)[None, :].repeat(96, axis=0)
+    assert cv2.imwrite(str(tmp_path / "ramp.png"), ramp)
+    config = Config(train_dir=str(tmp_path), workers=0, batch_size=1)
+    loader = training_loader(config, torch.device("cpu"))
+    state = random.getstate()
+    try:
+        random.seed(7)
+        offsets = {batch["gt"].min().item() for _ in range(4) for batch in loader}
+    finally:
+        random.setstate(state)
+    assert len(offsets) > 1
 
 
 def test_image_quality_is_per_image_and_keeps_negative_correlation():
