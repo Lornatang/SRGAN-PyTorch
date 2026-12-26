@@ -9,7 +9,7 @@ The 4× recipes use the following layout.
 
 ```text
 datasets/
-  train/
+  ImageNet/
     0001.png
     0002.png
     ...
@@ -21,7 +21,8 @@ datasets/
         bird.png
 ```
 
-- `train_dir` contains high-resolution images only. Provide at least `batch_size` images of the same dimensions.
+- `train_dir` defaults to `datasets/ImageNet/`. Place high-resolution images directly in this folder.
+  For another dataset, set `train_dir` to its own folder. Provide at least `batch_size` images of the same dimensions.
   Each side must be at least `patch_size` pixels and divisible by `scale`. The default recipes accept 128 × 128 patches.
 - `validation_dir` contains matching files in `LR` and `GT`. Each target must be `scale` times as wide and as tall as its input.
   Use `datasets/Set5/X2/`, `datasets/Set5/X4/` or `datasets/Set5/X8/` for the corresponding recipe.

@@ -32,7 +32,7 @@ def test_recipe(stage, scale):
     config = load_config(ROOT / "configs" / f"{stage}-x{scale}.yaml")
     assert config.scale == scale and config.stage == stage
     assert config.name == f"{stage}-x{scale}"
-    assert config.train_dir == "datasets/train"
+    assert config.train_dir == "datasets/ImageNet"
     assert config.validation_dir == f"datasets/Set5/X{scale}"
     assert config.epochs == (90 if stage == "srresnet" else 18)
     assert config.adam_eps == (1e-8 if scale == 4 else 1e-4)
@@ -83,7 +83,7 @@ def test_default_dataset_paths():
     from srgan import Config
 
     config = Config(scale=8)
-    assert config.train_dir == "datasets/train"
+    assert config.train_dir == "datasets/ImageNet"
     assert config.validation_dir == "datasets/Set5/X8"
 
 

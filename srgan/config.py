@@ -35,7 +35,7 @@ class Config:
     scale: int = 4
     channels: int = 64
     blocks: int = 16
-    train_dir: str = "datasets/train"
+    train_dir: str = "datasets/ImageNet"
     validation_dir: str = ""
     initial_weights: str | None = None
     epochs: int = 90

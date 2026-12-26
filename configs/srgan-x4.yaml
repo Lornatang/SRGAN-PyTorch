@@ -1,6 +1,6 @@
 stage: srgan
 scale: 4
-train_dir: datasets/train
+train_dir: datasets/ImageNet
 validation_dir: datasets/Set5/X4
 epochs: 18
 batch_size: 16

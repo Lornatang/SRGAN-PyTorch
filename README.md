@@ -69,7 +69,8 @@ See [evaluation details](docs/experiments.md#evaluation-protocol) for the exact 
 
 ## Train
 
-Put uniformly sized high-resolution training images in `datasets/train/` and validation pairs in the [folders above](#evaluate).
+The recipes use `datasets/ImageNet/` for high-resolution training images and the [folders above](#evaluate) for validation pairs.
+For another dataset, set `train_dir` to its image directory.
 Install the training extra and start training.
 
 ```shell

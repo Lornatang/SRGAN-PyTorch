@@ -1,6 +1,6 @@
 stage: srresnet
 scale: 4
-train_dir: datasets/train
+train_dir: datasets/ImageNet
 validation_dir: datasets/Set5/X4
 epochs: 90
 batch_size: 16
