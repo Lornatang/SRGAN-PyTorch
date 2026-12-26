@@ -57,7 +57,6 @@ srgan evaluate --config configs/srgan-x4.yaml
 
 ### Set5 results
 
-Measured on the released weights with PyTorch 2.9.1, CUDA 12.6 and an RTX 2080 Ti.
 Each score averages five images on the Y channel after a border crop equal to the scale.
 
 | Scale | SRResNet PSNR (dB) | SRResNet SSIM | SRGAN PSNR (dB) | SRGAN SSIM |
