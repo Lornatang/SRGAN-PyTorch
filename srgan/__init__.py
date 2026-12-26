@@ -13,6 +13,11 @@
 # ==============================================================================
 """Train, evaluate and apply super-resolution models."""
 
+import sys
+
+if sys.version_info[:2] not in {(3, 12), (3, 13)}:
+    raise ImportError(f"SRGAN-PyTorch requires Python 3.12 or 3.13. Found Python {sys.version_info.major}.{sys.version_info.minor}.")
+
 from .config import Config, load_config
 from .engine.evaluator import evaluate
 from .engine.predictor import Predictor

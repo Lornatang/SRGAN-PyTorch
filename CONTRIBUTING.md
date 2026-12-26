@@ -1,6 +1,7 @@
 # Development
 
-Use Python 3.10 or newer. Install the development and training extras in an isolated environment.
+Use **Python 3.13** for development. CI tests both supported versions, Python 3.12 and 3.13, on Linux and Windows.
+Install the development and training extras in an isolated environment.
 
 ```shell
 python -m pip install -e ".[train,dev]"

@@ -7,7 +7,8 @@ The models implement [Photo-Realistic Single Image Super-Resolution Using a Gene
 
 ## Quick start
 
-Run these commands from a checkout containing `pyproject.toml`, in a Python 3.10+ environment with a suitable PyTorch build.
+We recommend **Python 3.13**. The project supports Python 3.12 and 3.13 only.
+Run these commands from the directory containing `pyproject.toml` with a suitable PyTorch build.
 The installation includes the `srgan` command. You can also use `python -m srgan`.
 
 ```shell

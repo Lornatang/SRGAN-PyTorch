@@ -9,7 +9,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.10", "3.12"]
+        python: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     env:
       OMP_NUM_THREADS: "2"
