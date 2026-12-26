@@ -5,13 +5,26 @@ The [Config definition](../srgan/config.py) contains the complete field list and
 
 ## Inputs
 
-- Put training images in a single folder. `python scripts/split_images.py images` writes 128 × 128 PNG patches to a new `data/train` directory.
-  The default stride is 64. The last crop touches the far edge. Images smaller than the patch size are skipped.
-- Use `--size`, `--stride` and `--output` to customize patch creation. Keep the training images uniform and divisible by the model scale.
-- `train_dir` must contain at least one full batch. Training creates low-resolution inputs with a separable antialiased cubic filter.
-  Random crop coordinates, rotations and flips are shared between the LR and GT tensors.
-- `validation_dir` must contain `LR` and `GT` folders. An input such as `LR/bird.png` needs a matching `GT/bird.png`.
-  The target height and width must equal the input dimensions multiplied by `scale`.
+The 4× recipes use the following layout.
+
+```text
+data/
+  train/
+    0001.png
+    0002.png
+    ...
+  Set5/
+    X4/
+      LR/
+        bird.png
+      GT/
+        bird.png
+```
+
+- `train_dir` contains high-resolution images only. Provide at least `batch_size` images of the same dimensions.
+  Each side must be at least `patch_size` pixels and divisible by `scale`. The default recipes accept 128 × 128 patches.
+- `validation_dir` contains matching files in `LR` and `GT`. Each target must be `scale` times as wide and as tall as its input.
+  Use `data/Set5/X2/`, `data/Set5/X4/` or `data/Set5/X8/` for the corresponding recipe.
 - Use a separate validation set for model selection if you need a held-out test score.
   The example recipes use Set5 for both validation and reporting, so these results are descriptive benchmarks.
 
@@ -80,11 +93,7 @@ Other settings must match the saved training configuration. For a new objective 
 
 ## Evaluation protocol
 
-1. Use `python scripts/prepare_set5.py` to materialize Set5 once. The script validates three archives from
-   [eugenesiow/Set5](https://huggingface.co/datasets/eugenesiow/Set5/tree/main/data) against fixed SHA-256 values.
-   For offline use, supply `--archives DIR` containing `Set5_HR.tar.gz`, `Set5_LR_x2.tar.gz` and `Set5_LR_x4.tar.gz`.
-2. For 8×, the script crops excess pixels from the bottom and right, applies symmetric bicubic downsampling and rounds to 8-bit values.
-3. Run `srgan download all` and evaluate each recipe. Pass `--output results/evaluation/srgan-x4` to also save images.
-4. Crop a border equal to the scale. With `y_only: true`, convert RGB to BT.601 luminance.
+1. Run `srgan download all` and evaluate each recipe. Pass `--output results/evaluation/srgan-x4` to also save images.
+2. Crop a border equal to the scale. With `y_only: true`, convert RGB to BT.601 luminance.
    PSNR uses normalized intensities and an MSE offset of 1e-8. SSIM uses rounded 8-bit values and a valid 11 × 11 Gaussian window with sigma 1.5.
-5. Average per-image PSNR and SSIM over the dataset. Only PSNR selects the best generator. The highest SSIM is tracked independently.
+3. Average per-image PSNR and SSIM over the dataset. Only PSNR selects the best generator. The highest SSIM is tracked independently.
