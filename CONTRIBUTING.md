@@ -35,7 +35,7 @@ Declare dependencies in `pyproject.toml`. Add behavioral tests alongside changes
 
 ## Model releases
 
-The [v1.0.0 release](https://github.com/Lornatang/SRGAN-PyTorch/releases/tag/v1.0.0) is reserved for pretrained models.
+The [v1.0.0 release](https://github.com/Lornatang/srgan/releases/tag/v1.0.0) is reserved for pretrained models.
 Choose a different tag for the next source release.
 When publishing a new weight set, verify tensor shapes, forward outputs and evaluation scores.
 Upload the portable models and a SHA-256 manifest. Update the pinned release URL and packaged `srgan/SHA256SUMS` together.

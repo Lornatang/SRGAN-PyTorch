@@ -17,6 +17,11 @@ dependencies = [
     "torchvision",
 ]
 
+[project.urls]
+Repository = "https://github.com/Lornatang/srgan"
+Documentation = "https://github.com/Lornatang/srgan/blob/main/docs/experiments.md"
+Issues = "https://github.com/Lornatang/srgan/issues"
+
 [project.scripts]
 srgan = "srgan.cli:main"
 

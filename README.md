@@ -1,4 +1,4 @@
-# SRGAN-PyTorch
+# SRGAN
 
 Train SRResNet, fine-tune SRGAN and upscale RGB images at 2×, 4× or 8× in PyTorch.
 The models implement [Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network][paper].
@@ -8,10 +8,12 @@ The models implement [Photo-Realistic Single Image Super-Resolution Using a Gene
 ## Quick start
 
 We recommend **Python 3.13**. The project supports Python 3.12 and 3.13 only.
-Run these commands from the directory containing `pyproject.toml` with a suitable PyTorch build.
+Use a PyTorch build suited to your hardware. If you already have a checkout, start at the installation step in the project root.
 The installation includes the `srgan` command. You can also use `python -m srgan`.
 
 ```shell
+git clone https://github.com/Lornatang/srgan.git
+cd srgan
 python -m pip install -e .
 srgan download srgan-x4
 srgan predict --input assets/comic.png --output results/comic-x4.png
@@ -120,4 +122,4 @@ The returned image uses the same conventions. The network itself uses normalized
 The project is distributed under the [Apache License 2.0](LICENSE).
 
 [paper]: https://arxiv.org/abs/1609.04802
-[release]: https://github.com/Lornatang/SRGAN-PyTorch/releases/tag/v1.0.0
+[release]: https://github.com/Lornatang/srgan/releases/tag/v1.0.0

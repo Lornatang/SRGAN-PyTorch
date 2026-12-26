@@ -19,7 +19,7 @@ from urllib.request import urlopen
 from .config import PRETRAINED_DIR
 from .utils.files import atomic_output
 
-RELEASE_URL = "https://github.com/Lornatang/SRGAN-PyTorch/releases/download/v1.0.0"
+RELEASE_URL = "https://github.com/Lornatang/srgan/releases/download/v1.0.0"
 CHECKSUMS = {
     name: digest for digest, name in (line.split() for line in files("srgan").joinpath("SHA256SUMS").read_text(encoding="utf-8").splitlines())
 }
