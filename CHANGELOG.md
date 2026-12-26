@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stabilized SSIM on flat patches and refreshed the Set5 and Set14 measurements.
+- Clipped bicubic training inputs to the RGB range and kept discriminator BatchNorm statistics fixed during generator updates.
 - Linked the ImageNet training subset and super-resolution benchmarks on Hugging Face with download and extraction instructions.
 - Added multi-dataset validation and selected `best.pt` by the equally weighted mean of per-dataset PSNR scores.
 - Standardized benchmark paths as `datasets/<name>/x<scale>/{gt,lr}` and evaluated all six released generators on Set5 and Set14.

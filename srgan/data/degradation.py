@@ -47,9 +47,9 @@ def downsample(image: Tensor, scale: int) -> Tensor:
         scale: Magnification of 2, 4 or 8.
 
     Returns:
-        Antialiased low-resolution image.
+        Antialiased low-resolution image clipped to the normalized RGB range.
     """
     if scale not in (2, 4, 8) or any(side % scale for side in image.shape[-2:]):
         raise ValueError("Training image dimensions must be divisible by scale (2, 4 or 8)")
     vertical = _resize_axis(image.transpose(-2, -1), scale)
-    return _resize_axis(vertical.transpose(-2, -1), scale)
+    return _resize_axis(vertical.transpose(-2, -1), scale).clamp_(0, 1)

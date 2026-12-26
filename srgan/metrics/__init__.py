@@ -19,15 +19,15 @@ from torch.nn import functional as F
 
 
 @lru_cache(maxsize=1)
-def _gaussian_window() -> Tensor:
-    """Build the normalized 11 by 11 SSIM window with standard deviation 1.5.
+def _gaussian_kernel() -> Tensor:
+    """Build one axis of the separable 11 by 11 SSIM window.
 
     Returns:
-        A single-channel convolution kernel on the CPU.
+        A normalized Gaussian row with standard deviation 1.5.
     """
-    offsets = torch.arange(-5, 6, dtype=torch.float64).square()
-    weights = torch.exp(-(offsets[:, None] + offsets) / (2 * 1.5**2))
-    return (weights / weights.sum()).float()
+    offsets = torch.arange(-5, 6, dtype=torch.float64)
+    weights = torch.exp(-offsets.square() / (2 * 1.5**2))
+    return weights / weights.sum()
 
 
 def _ssim(x: Tensor, y: Tensor) -> Tensor:
@@ -40,9 +40,11 @@ def _ssim(x: Tensor, y: Tensor) -> Tensor:
     Returns:
         One SSIM score per image, including negative correlations.
     """
-    x, y = (x * 255).round(), (y * 255).round()
+    # Subtracting nearly equal second moments in float32 can produce SSIM above one on flat patches.
+    x, y = (x * 255).round().double(), (y * 255).round().double()
     channels = x.size(1)
-    window = _gaussian_window().to(x).expand(channels, 1, 11, 11)
+    horizontal = _gaussian_kernel().to(x).expand(channels, 1, 1, 11)
+    vertical = horizontal.transpose(2, 3)
 
     def smooth(value: Tensor) -> Tensor:
         """Compute local means independently for each channel.
@@ -53,7 +55,8 @@ def _ssim(x: Tensor, y: Tensor) -> Tensor:
         Returns:
             Gaussian-weighted means over valid windows.
         """
-        return F.conv2d(value, window, groups=channels)
+        rows = F.conv2d(value, horizontal, groups=channels)
+        return F.conv2d(rows, vertical, groups=channels)
 
     mx, my = smooth(x), smooth(y)
     vx, vy = smooth(x * x) - mx.square(), smooth(y * y) - my.square()

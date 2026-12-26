@@ -141,6 +141,44 @@ def test_image_quality_is_per_image_and_keeps_negative_correlation():
     assert ssim[0] < -0.9 and ssim[1] > 0.99
 
 
+@pytest.mark.parametrize("y_only", [True, False])
+def test_ssim_of_constant_images_matches_luminance_term(y_only):
+    """Check the analytic SSIM of two uniform images across the full intensity range.
+
+    Args:
+        y_only: Whether to quantize BT.601 luminance or the original channels.
+    """
+    from srgan.metrics import image_quality
+
+    levels = torch.arange(1, 256, dtype=torch.float32).view(-1, 1, 1, 1)
+    sr = levels.expand(-1, 3, 16, 16)
+    _, ssim = image_quality(sr / 255, (sr - 1) / 255, border=0, y_only=y_only)
+    x = levels.flatten().double()
+    y = x - 1
+    if y_only:
+        x, y = (torch.round(16 + v * 219 / 255) for v in (x, y))
+    c1 = (0.01 * 255) ** 2
+    expected = (2 * x * y + c1) / (x.square() + y.square() + c1)
+    torch.testing.assert_close(ssim.double(), expected, atol=1e-7, rtol=0)
+
+
+@pytest.mark.parametrize("scale", [2, 4, 8])
+def test_training_limits_bicubic_overshoot(tmp_path, scale):
+    """Keep the training input normalized across a black-to-white step.
+
+    Args:
+        tmp_path: Training image directory.
+        scale: Downsampling factor.
+    """
+    from srgan.data import TrainingDataset
+
+    image = np.zeros((96, 96, 3), np.uint8)
+    image[:, 48:] = 255
+    assert cv2.imwrite(str(tmp_path / "edge.png"), image)
+    lr = TrainingDataset(tmp_path, scale, 96)[0]["lr"]
+    assert lr.min() == 0 and lr.max() == 1
+
+
 @pytest.mark.parametrize("scale", [2, 4, 8])
 def test_bicubic_preserves_linear_interiors(scale):
     """Check half-pixel alignment independently of the resizing implementation.
@@ -150,9 +188,9 @@ def test_bicubic_preserves_linear_interiors(scale):
     """
     from srgan.data.degradation import downsample
 
-    ramp = torch.arange(96, dtype=torch.float32).view(1, 1, 96).expand(3, 96, 96)
+    ramp = torch.linspace(0, 1, 96).view(1, 1, 96).expand(3, 96, 96)
     result = downsample(ramp, scale)
-    expected = torch.arange(96 // scale) * scale + (scale - 1) / 2
+    expected = (torch.arange(96 // scale) * scale + (scale - 1) / 2) / 95
     torch.testing.assert_close(result[0, 5, 2:-2], expected[2:-2])
 
 

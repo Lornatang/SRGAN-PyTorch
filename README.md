@@ -102,8 +102,8 @@ Each edge is cropped by the scale factor in output pixels.
 | Model | Scale | Set5 PSNR (dB) | Set5 SSIM | Set14 PSNR (dB) | Set14 SSIM |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | SRResNet | 2× | 37.77 | 0.9585 | 33.45 | 0.9159 |
-| SRGAN | 2× | 37.71 | 0.9580 | 33.44 | 0.9156 |
-| SRResNet | 4× | 32.16 | 0.8938 | 28.59 | 0.7803 |
+| SRGAN | 2× | 37.71 | 0.9581 | 33.44 | 0.9156 |
+| SRResNet | 4× | 32.16 | 0.8938 | 28.59 | 0.7804 |
 | SRGAN | 4× | 30.67 | 0.8626 | 27.13 | 0.7313 |
 | SRResNet | 8× | 26.95 | 0.7711 | 24.97 | 0.6368 |
 | SRGAN | 8× | 26.87 | 0.7607 | 24.93 | 0.6299 |

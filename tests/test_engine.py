@@ -62,6 +62,23 @@ def recipe(tmp_path):
     )
 
 
+def test_generator_update_preserves_discriminator_statistics(recipe):
+    """Update discriminator statistics only on its own real and fake batches.
+
+    Args:
+        recipe: Small training configuration with a single image.
+    """
+    from srgan.engine.trainer import Trainer
+
+    config = replace(recipe, stage="srgan", pixel_weight=0, content_weight=0, adversarial_weight=1)
+    trainer = Trainer(config, torch.device("cpu"), None, nn.AvgPool2d(2))
+    before = [p.detach().clone() for p in trainer.generator.parameters()]
+    trainer.train_step(torch.rand(2, 3, 48, 48), torch.rand(2, 3, 96, 96))
+    counts = [layer.num_batches_tracked.item() for layer in trainer.discriminator.modules() if isinstance(layer, nn.BatchNorm2d)]
+    assert set(counts) == {2}
+    assert any(not torch.equal(old, new) for old, new in zip(before, trainer.generator.parameters(), strict=True))
+
+
 @pytest.mark.parametrize("stage", ["srgan", "srresnet"])
 def test_training_and_resume(recipe, tmp_path, stage):
     """Resume both stages and preserve the step, EMA, schedules and scores.

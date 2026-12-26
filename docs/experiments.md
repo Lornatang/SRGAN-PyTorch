@@ -55,7 +55,7 @@ Image dimensions can vary and need not be divisible by the scale. Each time the 
 
 1. Extend the right or bottom edge by repeating the last pixel column or row if that side is shorter than `patch_size`.
 2. Sample one random square of side `patch_size`, rotate it by a random multiple of 90° and optionally flip it horizontally.
-3. Downsample the resulting target with an antialiased bicubic filter before batching. The default 96 × 96 target produces
+3. Apply antialiased bicubic downsampling and clip the result to `[0, 1]` after both filter passes. The default 96 × 96 target produces
    a 48 × 48, 24 × 24 or 12 × 12 input at 2×, 4× or 8× respectively.
 
 The loader leaves the original files untouched. Only the patch size must be divisible by the scale.
@@ -187,7 +187,7 @@ The original and repackaged archives contain the same image bytes. Changes to th
 1. Run one FP32 forward pass per full LR image in evaluation mode, without tiling or self-ensemble. Use the matching GT crop for each scale.
 2. Remove 2, 4 or 8 pixels from each edge of both output and target, according to scale. Convert both images to BT.601 luminance.
 3. Compute PSNR on normalized floating-point Y values with an MSE offset of 1e-8. For SSIM, round Y to 8-bit intensities
-   and use a valid 11 × 11 Gaussian window with sigma 1.5.
+   and use a valid 11 × 11 Gaussian window with sigma 1.5. Compute the local moments in float64 to preserve precision on flat patches.
 4. Average each metric over the 5 or 14 images separately. Round only the final means to two decimals for PSNR and four for SSIM.
 
 Run `srgan download all` once. From the project root, the following example reproduces all 12 measurements without editing the recipes.

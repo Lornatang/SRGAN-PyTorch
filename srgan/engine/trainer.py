@@ -157,7 +157,7 @@ class Trainer:
             losses = {"pixel": cfg.pixel_weight * F.mse_loss(sr, gt)}
             total = losses["pixel"]
             if gan:
-                self.discriminator.requires_grad_(False)
+                self.discriminator.eval().requires_grad_(False)
                 prediction = self.discriminator(sr)
                 losses["content"] = cfg.content_weight * self.content(sr, gt)
                 losses["adversarial"] = cfg.adversarial_weight * F.binary_cross_entropy_with_logits(prediction, torch.ones_like(prediction))
@@ -165,7 +165,7 @@ class Trainer:
         self._optimize(total, self.g_optimizer)
         losses["generator"] = total
         if gan:
-            self.discriminator.requires_grad_(True)
+            self.discriminator.train().requires_grad_(True)
             with torch.autocast(self.device.type, enabled=self.amp):
                 real = self.discriminator(gt)
                 fake = self.discriminator(sr.detach())
