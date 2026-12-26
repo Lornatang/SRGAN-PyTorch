@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""A shared training loop for pixel reconstruction and adversarial fine-tuning."""
-
 import random
 from datetime import datetime
 from pathlib import Path

@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Check trainable network behavior and the frozen perceptual objective."""
-
 import pytest
 import torch
 from torch import nn

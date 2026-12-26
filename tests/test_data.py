@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Exercise paired images, degradation and image quality measurements."""
-
 import cv2
 import numpy as np
 import pytest

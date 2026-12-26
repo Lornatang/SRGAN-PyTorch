@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Random paired crops and rigid transforms for training."""
-
 import random
 
 from torch import Tensor

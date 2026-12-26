@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Super-resolution for OpenCV arrays, individual files or directories."""
-
 from pathlib import Path
 
 import numpy as np

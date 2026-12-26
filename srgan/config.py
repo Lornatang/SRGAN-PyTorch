@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Validated training and evaluation recipes shared by the CLI and Python API."""
-
 from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path

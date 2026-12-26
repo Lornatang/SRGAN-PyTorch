@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Portable network parameters and atomic snapshots of complete training runs."""
-
 import random
 from dataclasses import asdict, dataclass
 from pathlib import Path

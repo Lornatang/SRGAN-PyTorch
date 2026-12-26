@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Check all recipes and configuration errors before training."""
-
 from pathlib import Path
 
 import pytest

@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Perceptual loss for adversarial training."""
-
 from .content_loss import ContentLoss
 
 __all__ = ["ContentLoss"]

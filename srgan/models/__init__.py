@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""SRResNet generator and VGG-style discriminator."""
-
 from .discriminator import Discriminator
 from .generator import Generator
 

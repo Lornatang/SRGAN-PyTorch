@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Run the package as a module."""
-
 from .cli import main
 
 if __name__ == "__main__":

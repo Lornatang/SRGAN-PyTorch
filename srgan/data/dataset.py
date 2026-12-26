@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Load paired validation images or synthesize training inputs on demand."""
-
 from pathlib import Path
 
 from torch.utils.data import Dataset

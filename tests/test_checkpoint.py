@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Test portable weights and a complete training round trip."""
-
 import random
 
 import pytest

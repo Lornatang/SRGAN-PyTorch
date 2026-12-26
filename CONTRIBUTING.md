@@ -28,8 +28,9 @@ Optional Git hooks are available through `pre-commit install`.
 | `srgan/utils/` | File writes, image conversion, device selection and snapshots |
 | `srgan/download.py` | Release downloads and checksum verification |
 
-Keep new functions focused. Reuse shared behavior and document modules, classes and functions with Google-style docstrings.
-Use the Larry Apache 2.0 header on every Python file. Limit every Python line to 150 characters.
+Keep functions focused. Reuse shared behavior and document classes and functions with Google-style docstrings.
+Begin every Python file with the Larry Apache 2.0 header. Put the first line of code directly below the header.
+Omit module docstrings and limit each Python line to 150 characters.
 Declare dependencies in `pyproject.toml`. Add behavioral tests alongside changes.
 
 ## Model releases

@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Device selection shared by training, evaluation and prediction."""
-
 import torch
 
 

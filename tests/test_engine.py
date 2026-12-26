@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Run both training stages, validation and prediction with local synthetic images."""
-
 from dataclasses import replace
 from pathlib import Path
 

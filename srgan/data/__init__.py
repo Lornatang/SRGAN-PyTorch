@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Dataset and synchronized transforms for super-resolution."""
-
 from .dataset import ImageDataset
 from .transforms import augment
 

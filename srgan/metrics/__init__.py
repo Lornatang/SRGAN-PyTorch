@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Full-reference PSNR and SSIM for super-resolution evaluation."""
-
 from functools import lru_cache
 
 import torch

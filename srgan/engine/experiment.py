@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Persist the effective recipe, environment and epoch history."""
-
 import csv
 import json
 import platform

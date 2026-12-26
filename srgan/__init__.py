@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Train, evaluate and apply super-resolution models."""
-
 import sys
 
 if sys.version_info[:2] not in {(3, 12), (3, 13)}:

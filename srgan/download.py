@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Fetch versioned pretrained models from the project's GitHub Release."""
-
 import hashlib
 from importlib.resources import files
 from pathlib import Path

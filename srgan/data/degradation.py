@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-"""Antialiased bicubic downsampling with symmetric image boundaries."""
-
 import torch
 from torch import Tensor
 
