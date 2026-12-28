@@ -303,3 +303,38 @@ def test_predictor_fuses_batch_norm_without_drifting(recipe, tmp_path):
     with torch.inference_mode():
         raw = to_bgr(model(read_image(source).unsqueeze(0))[0])
     np.testing.assert_allclose(fused, raw, atol=1)
+
+
+def test_predictor_batches_equal_sized_folder(tmp_path, monkeypatch):
+    """Run equal-sized folder images as one prediction batch.
+
+    Args:
+        tmp_path (Path): Temporary input and output root.
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch fixture.
+    """
+    from srgan import Predictor
+    from srgan.models import Generator
+    from srgan.utils.checkpoint import save_weights
+
+    path = Path(tmp_path, "net.pt")
+    save_weights(path, Generator(2, 8, 1))
+    source = Path(tmp_path, "images")
+    source.mkdir()
+    image = np.random.default_rng(0).integers(0, 256, (32, 32, 3), dtype=np.uint8)
+    assert cv2.imwrite(str(Path(source, "a.png")), image)
+    assert cv2.imwrite(str(Path(source, "b.png")), image)
+    output = Path(tmp_path, "out")
+    predictor = Predictor(path, device="cpu")
+    calls = []
+    original = predictor._predict_batch
+
+    def record(images):
+        """Record batch sizes and delegate to the original method."""
+        calls.append(len(images))
+        return original(images)
+
+    monkeypatch.setattr(predictor, "_predict_batch", record)
+    predictor.predict(source, output)
+    assert calls == [2]
+    assert Path(output, "a.png").is_file()
+    assert Path(output, "b.png").is_file()

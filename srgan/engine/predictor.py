@@ -73,6 +73,20 @@ class Predictor:
             self.model = self.model.to(memory_format=torch.channels_last)  # type: ignore[call-overload]
 
     @torch.inference_mode()
+    def _predict_batch(self, images: list[torch.Tensor]) -> list[np.ndarray]:
+        """Run a batch of same-sized images through the network.
+
+        Args:
+            images (list[torch.Tensor]): Normalized RGB tensors with equal shape.
+
+        Returns:
+            list[np.ndarray]: Reconstructed BGR arrays.
+        """
+        batch = torch.stack(images).to(self.device, dtype=self.dtype)
+        if self.device.type == "cuda":
+            batch = batch.contiguous(memory_format=torch.channels_last)
+        return [to_bgr(image) for image in self.model(batch)]
+
     def _predict(self, image: torch.Tensor) -> np.ndarray:
         """Run one image through the network.
 
@@ -82,10 +96,7 @@ class Predictor:
         Returns:
             np.ndarray: The reconstructed BGR array.
         """
-        batch = image.unsqueeze(0).to(self.device, dtype=self.dtype)
-        if self.device.type == "cuda":
-            batch = batch.contiguous(memory_format=torch.channels_last)
-        return to_bgr(self.model(batch)[0])
+        return self._predict_batch([image])[0]
 
     def __call__(self, image: np.ndarray) -> np.ndarray:
         """Upscale a BGR array.
@@ -109,5 +120,16 @@ class Predictor:
         folder = source.is_dir()
         if source.resolve() == output.resolve():
             raise ValueError("Choose an output distinct from the input")
-        for path in image_paths(source) if folder else [source]:
-            write_image(Path(output, path.name) if folder else output, self._predict(read_image(path)))
+        if not folder:
+            write_image(output, self._predict(read_image(source)))
+            return
+        paths = image_paths(source)
+        for start in range(0, len(paths), 4):
+            chunk = paths[start : start + 4]
+            images = [read_image(path) for path in chunk]
+            if len(images) > 1 and len({image.shape for image in images}) == 1:
+                outputs = self._predict_batch(images)
+            else:
+                outputs = [self._predict(image) for image in images]
+            for path, image in zip(chunk, outputs, strict=True):
+                write_image(Path(output, path.name), image)

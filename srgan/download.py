@@ -28,6 +28,22 @@ CHECKSUMS = {
 }
 
 
+def _sha256_file(path: Path) -> str:
+    """Hash a local file without reading it all into memory.
+
+    Args:
+        path (Path): File to hash.
+
+    Returns:
+        str: Lowercase hexadecimal SHA-256 digest.
+    """
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while block := handle.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def download_weights(model: str) -> Path:
     """Fetch one released model or reuse a verified local file.
 
@@ -45,7 +61,7 @@ def download_weights(model: str) -> Path:
         raise ValueError(f"Unknown model: {model}")
     target = Path(PRETRAINED_DIR, name)
     if target.is_file():
-        if hashlib.sha256(target.read_bytes()).hexdigest() != CHECKSUMS[name]:
+        if _sha256_file(target) != CHECKSUMS[name]:
             raise ValueError(f"Checksum mismatch: {target}. Move the file aside before retrying.")
         return target
     digest = hashlib.sha256()

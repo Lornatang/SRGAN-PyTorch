@@ -152,18 +152,63 @@ See the [experiment guide](docs/experiments.md) for checkpoint selection, custom
 
 ## Python API
 
-```python
-from srgan import Predictor, evaluate
+Public classes and helpers are available from the top-level `srgan` package.
 
-predictor = Predictor("results/pretrained_models/srgan-x4.pt")
+### Prediction
+
+`Predictor` loads a standalone generator once and reuses it for files, folders, and arrays:
+
+```python
+import cv2
+from srgan import Predictor
+
+predictor = Predictor("results/pretrained_models/srgan-x4.pt", device="auto", half=False)
 predictor.predict("assets/comic.png", "results/comic-x4.png")
-scores = evaluate("configs/srgan-x4.yaml")
-print(scores["datasets"]["Set5"])
-print(scores["mean"])
+predictor.predict("images", "results/upscaled")
+
+image = cv2.imread("assets/comic.png")
+result = predictor(image)
 ```
 
-Call `predictor(image)` directly for a NumPy array in OpenCV BGR order, uint8, HWC.
-The returned image uses the same conventions. The network itself uses normalized RGB tensors in NCHW order.
+- `weights` is a generator file from `srgan download` or `train`.
+- `device` accepts `"auto"`, `"cpu"`, or a CUDA device such as `"cuda:0"`.
+- `half=True` runs the network in float16 on CUDA.
+- `predict()` accepts a file or directory. A directory writes one output image per input file.
+- Calling `predictor(image)` accepts and returns an OpenCV-style NumPy array (`uint8`, HWC, BGR). The network internally uses normalized RGB tensors (`float32`, NCHW).
+
+### Evaluation
+
+`evaluate()` scores a generator on every validation dataset in a recipe:
+
+```python
+from srgan import evaluate
+
+scores = evaluate(
+    "configs/srgan-x4.yaml",
+    weights="results/train/srresnet-x4/RUN/generator.pt",
+    device="auto",
+)
+print(scores["datasets"]["Set5"]["psnr"])
+print(scores["datasets"]["Set5"]["ssim"])
+print(scores["mean"]["psnr"])
+```
+
+Omit `weights` to use `results/pretrained_models/<recipe-name>.pt`. `validation_dirs` in the recipe selects the datasets. Pass `output="results/evaluation"` to save one prediction directory per dataset.
+
+### Training
+
+`train()` starts a run from a recipe path or a `Config` object and returns the run directory:
+
+```python
+from dataclasses import replace
+
+from srgan import load_config, train
+
+config = replace(load_config("configs/srresnet-x4.yaml"), epochs=5, batch_size=8)
+run_dir = train(config, device="auto", output="results/train")
+```
+
+Pass `resume="results/train/<model>/<timestamp>/last.pt"` to continue an existing run. See the [experiment guide](docs/experiments.md) for run artifacts, resume rules, and TensorBoard.
 
 ## Citation
 

@@ -74,7 +74,7 @@ def to_bgr(image: Tensor) -> np.ndarray:
     Returns:
         np.ndarray: An 8-bit HWC array in BGR order.
     """
-    rgb = image.detach().permute(1, 2, 0).mul(255).clamp(0, 255).byte().cpu().numpy()
+    rgb = image.detach().permute(1, 2, 0).float().mul(255).clamp(0, 255).byte().cpu().numpy()
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
