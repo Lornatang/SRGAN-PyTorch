@@ -37,11 +37,11 @@ class Progress:
         """Finish an epoch and track the two metrics independently.
 
         Args:
-            psnr: Mean validation PSNR in decibels.
-            ssim: Mean validation SSIM.
+            psnr (float): Mean validation PSNR in decibels.
+            ssim (float): Mean validation SSIM.
 
         Returns:
-            Whether PSNR improved enough to replace the selected model.
+            bool: Whether PSNR improved enough to replace the selected model.
         """
         improved = psnr > self.best_psnr
         self.epoch += 1
@@ -55,8 +55,8 @@ def _save(path: Path, payload: dict) -> None:
     """Publish a complete file only after serialization succeeds.
 
     Args:
-        path: Destination file.
-        payload: Tensors and primitive metadata.
+        path (Path): Destination file.
+        payload (dict): Tensors and primitive metadata.
     """
     with atomic_output(path) as temporary:
         torch.save(payload, temporary)
@@ -66,8 +66,8 @@ def save_weights(path: Path, model: Generator | Discriminator) -> None:
     """Export a standalone network with its constructor parameters.
 
     Args:
-        path: Destination for the portable model.
-        model: Unwrapped generator or discriminator.
+        path (Path): Destination for the portable model.
+        model (Generator | Discriminator): Unwrapped generator or discriminator.
     """
     kind = "generator" if isinstance(model, Generator) else "discriminator"
     _save(path, {"format": "srgan.weights.v1", "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()})
@@ -77,11 +77,11 @@ def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminat
     """Build a network from its saved architecture and parameters.
 
     Args:
-        path: Standalone model file.
-        kind: Required network role.
+        path (Path): Standalone model file.
+        kind (str, optional): Required network role. Defaults to ``'generator'``.
 
     Returns:
-        Strictly loaded CPU network in evaluation mode.
+        Generator | Discriminator: Strictly loaded CPU network in evaluation mode.
     """
     data = torch.load(path, map_location="cpu", weights_only=True)
     if data.get("format") != "srgan.weights.v1" or data.get("kind") != kind:
@@ -96,10 +96,10 @@ def save_checkpoint(path: Path, progress: Progress, components: dict, settings: 
     """Persist one consistent snapshot at an epoch boundary.
 
     Args:
-        path: Checkpoint destination.
-        progress: Epoch, step and validation history.
-        components: Named models, optimizers, schedulers, EMA and gradient scaler.
-        settings: Training settings that must agree on resume.
+        path (Path): Checkpoint destination.
+        progress (Progress): Epoch, step and validation history.
+        components (dict): Named models, optimizers, schedulers, EMA and gradient scaler.
+        settings (dict): Training settings that must agree on resume.
     """
     _save(
         path,
@@ -119,12 +119,12 @@ def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress
     """Restore all components and random streams together.
 
     Args:
-        path: Full training checkpoint.
-        components: Objects to update in place.
-        settings: Expected training settings.
+        path (Path): Full training checkpoint.
+        components (dict): Objects to update in place.
+        settings (dict): Expected training settings.
 
     Returns:
-        Progress at the last completed epoch.
+        Progress: Progress at the last completed epoch.
     """
     data = torch.load(path, map_location="cpu", weights_only=True)
     if data.get("format") != "srgan.training.v1" or data["settings"] != settings or data["states"].keys() != components.keys():

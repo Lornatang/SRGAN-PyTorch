@@ -24,7 +24,7 @@ class ContentLoss(nn.Module):
         """Freeze the feature extractor.
 
         Args:
-            features: Custom extractor. Defaults to VGG19 through conv5_4 before ReLU.
+            features (nn.Module | None, optional): Custom extractor. Defaults to VGG19 through conv5_4 before ReLU.
         """
         super().__init__()
         if features is None:
@@ -36,10 +36,10 @@ class ContentLoss(nn.Module):
         """Compute the mean squared error between feature maps.
 
         Args:
-            sr: Generated RGB images in [0, 1].
-            gt: Reference RGB images in [0, 1].
+            sr (Tensor): Generated RGB images in [0, 1].
+            gt (Tensor): Reference RGB images in [0, 1].
 
         Returns:
-            Scalar feature loss.
+            Tensor: Scalar feature loss.
         """
         return F.mse_loss(self.features(self.normalize(sr)), self.features(self.normalize(gt)))

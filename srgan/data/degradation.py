@@ -19,11 +19,11 @@ def _resize_axis(image: Tensor, scale: int) -> Tensor:
     """Reduce the last axis with a normalized Keys cubic kernel.
 
     Args:
-        image: Float tensor with the axis to resize last.
-        scale: Integer reduction factor.
+        image (Tensor): Float tensor with the axis to resize last.
+        scale (int): Integer reduction factor.
 
     Returns:
-        Image with its last dimension reduced by the given factor.
+        Tensor: Image with its last dimension reduced by the given factor.
     """
     length = image.size(-1)
     # All output pixels share the same sub-pixel offset at integer scales.
@@ -43,11 +43,11 @@ def downsample(image: Tensor, scale: int) -> Tensor:
     """Generate a low-resolution input on the CPU.
 
     Args:
-        image: Normalized CHW image decoded by the dataset.
-        scale: Magnification of 2, 4 or 8.
+        image (Tensor): Normalized CHW image decoded by the dataset.
+        scale (int): Magnification of 2, 4 or 8.
 
     Returns:
-        Antialiased low-resolution image clipped to the normalized RGB range.
+        Tensor: Antialiased low-resolution image clipped to the normalized RGB range.
     """
     if scale not in (2, 4, 8) or any(side % scale for side in image.shape[-2:]):
         raise ValueError("Training image dimensions must be divisible by scale (2, 4 or 8)")

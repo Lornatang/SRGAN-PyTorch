@@ -21,11 +21,11 @@ def random_patch(image: Tensor, size: int) -> Tensor:
     """Sample a square crop with a random rotation and optional flip.
 
     Args:
-        image: Normalized RGB tensor in CHW order.
-        size: Target patch height and width.
+        image (Tensor): Normalized RGB tensor in CHW order.
+        size (int): Target patch height and width.
 
     Returns:
-        An augmented patch, extending edge pixels on undersized axes.
+        Tensor: An augmented patch, extending edge pixels on undersized axes.
     """
     height, width = image.shape[-2:]
     if min(height, width) < size:

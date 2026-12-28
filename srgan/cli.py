@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> None:
     """Parse a task and call the same API available to Python users.
 
     Args:
-        argv: Optional list of arguments, defaulting to the process arguments.
+        argv (list[str] | None, optional): Optional list of arguments, defaulting to the process arguments. Defaults to ``None``.
     """
     parser = argparse.ArgumentParser(prog="srgan", description="Image super-resolution in PyTorch")
     commands = parser.add_subparsers(dest="task", required=True)
@@ -42,7 +42,7 @@ def main(argv: list[str] | None = None) -> None:
     training.add_argument("--resume", type=Path, help="Continue a run from last.pt")
     evaluation.add_argument("--weights", type=Path, help="Override the recipe's published generator")
     evaluation.add_argument("--output", type=Path, help="Save predictions in one subdirectory per dataset")
-    prediction.add_argument("--weights", type=Path, default=PRETRAINED_DIR / "srgan-x4.pt", help="Standalone generator (default: srgan-x4.pt)")
+    prediction.add_argument("--weights", type=Path, default=Path(PRETRAINED_DIR, "srgan-x4.pt"), help="Standalone generator (default: srgan-x4.pt)")
     prediction.add_argument("--input", type=Path, required=True, help="Source file or directory")
     prediction.add_argument("--output", type=Path, required=True, help="Destination file or directory")
     prediction.add_argument("--half", action="store_true", help="Use float16 on CUDA")

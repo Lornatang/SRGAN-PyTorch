@@ -5,25 +5,40 @@ The [Config definition](../srgan/config.py) contains the complete field list and
 
 ## Inputs
 
-The [ImageNet subset][imagenet] supplies the training originals. The [benchmark collection][benchmarks] contains one ZIP per dataset.
-For validation with the supplied recipes, download Set5 and Set14. Training also requires ImageNet.
-You can download the archives from the links above or use the Hugging Face CLI from the project root.
+Training originals and benchmark pairs are published as Hugging Face datasets under `ChangyuLiu/`.
+The supplied recipes read local folders. One generic preparation script downloads snapshots through
+`hf download`, detects the parquet schema, and converts both training and validation datasets.
 
 ```shell
-hf download ChangyuLiu/ImageNet ImageNet.zip SHA256SUMS images.sha256 --repo-type dataset --local-dir downloads/train
-hf download ChangyuLiu/sr-benchmarks Set5.zip Set14.zip SHA256SUMS --repo-type dataset --local-dir downloads/benchmarks
+python -m pip install -e ".[data]"
+python scripts/prepare_hf_datasets.py ChangyuLiu/ImageNet ChangyuLiu/Set5 ChangyuLiu/Set14
 ```
 
-Check each ZIP against the `SHA256SUMS` file in its download folder. On Windows, use `Get-FileHash -Algorithm SHA256`.
-On Linux, use `sha256sum`. The [training manifest][train-sums] also covers [images.sha256][images], which lists every original JPEG.
-The [benchmark manifest][benchmark-sums] covers all ten archives.
+`scripts/prepare_hf_datasets.py` accepts any repository ID or local snapshot directory:
 
-Extract each ZIP directly into `datasets/`. The archives already contain their top-level folders.
+- Images (`filename`, `image`) -> `datasets/<name>/` flat originals.
+- Pairs (`filename`, `scale`, `lr`, `gt`) -> `datasets/<name>/x{scale}/lr/` and `x{scale}/gt/`.
+
+The script selects `train`, then `test`, then `validation` when a snapshot has multiple splits; `--split`
+overrides that. It also accepts `--scales`, `--filter-regex` for filename filtering, `--include` passed to
+`hf download`, `--download-root` (default `downloads/hf`), and `--output-root` (default `datasets`).
+Original encoded image bytes are preserved. Local snapshot paths skip `hf download`; non-empty output folders
+are rejected.
+
+### Download locations
+
+| Purpose | Hugging Face repository | Split | Columns |
+| --- | --- | --- | --- |
+| Training | `ChangyuLiu/ImageNet` (4,891 images) | `validation` | `filename`, `image` |
+| Validation | `ChangyuLiu/Set5` (5 images per scale) | `test` | `filename`, `scale`, `degradation`, `lr`, `gt` |
+| Validation | `ChangyuLiu/Set14` (14 images per scale) | `test` | `filename`, `scale`, `degradation`, `lr`, `gt` |
+
+Examples:
 
 ```shell
-python -m zipfile -e downloads/train/ImageNet.zip datasets
-python -m zipfile -e downloads/benchmarks/Set5.zip datasets
-python -m zipfile -e downloads/benchmarks/Set14.zip datasets
+python scripts/prepare_hf_datasets.py ChangyuLiu/ImageNet ChangyuLiu/Set5 ChangyuLiu/Set14
+python scripts/prepare_hf_datasets.py ChangyuLiu/Set14 --scales 2 4 8
+python scripts/prepare_hf_datasets.py downloads/hf/ImageNet downloads/hf/Set5
 ```
 
 Keep the dataset names as shown and use lowercase directory names inside each benchmark. The 4× recipes use this layout.
@@ -48,7 +63,7 @@ datasets/
 
 ### Training originals
 
-The training archive contains 4,891 full-resolution RGB JPEGs from the ILSVRC 2012 classification validation split.
+The default training dataset, `ChangyuLiu/ImageNet`, contains 4,891 full-resolution RGB JPEGs from the ILSVRC 2012 classification validation split.
 This project uses them as training inputs for super-resolution. Place at least `batch_size` images directly in `train_dir`.
 The default is `datasets/ImageNet/`.
 Image dimensions can vary and need not be divisible by the scale. Each time the loader reads an image, it performs these steps.
@@ -66,12 +81,6 @@ The loader leaves the original files untouched. Only the patch size must be divi
 | --- | ---: | --- |
 | Set5 | 5 | `x2`, `x3`, `x4`, `x8` |
 | Set14 | 14 | `x2`, `x3`, `x4`, `x8` |
-| BSDS100 | 100 | `x2`, `x3`, `x4`, `x8` |
-| Urban100 | 100 | `x2`, `x3`, `x4`, `x8`, `x16` |
-| Manga109 | 109 | `x2`, `x3`, `x4`, `x8`, `x16` |
-| General-100 | 100 | `x2`, `x3`, `x4`, `x8` |
-| BSD-200 | 200 | `x2`, `x3`, `x4`, `x8`, `x16` |
-| SunHays80 | 80 | `x2`, `x3`, `x4`, `x8`, `x16` |
 
 List one or more dataset roots under `validation_dirs`. Each root must have a unique directory name.
 Training and standalone evaluation both select the `x<scale>` folder for the model's scale of 2×, 4× or 8×.
@@ -89,12 +98,9 @@ Evaluation reads only the selected folder's `lr/` and `gt/` files. Both director
 and each target must be `scale` times as wide and as tall as its input. Keep the matching target for each scale,
 since different scales may use different crops of the original.
 
-The eight paired archives keep the supplied bicubic (BIC) inputs. An independent numerical check against MATLAB-style
-antialiased bicubic downsampling found a maximum difference of one level per 8-bit channel across all 3,321 pairs.
+The Set5 and Set14 benchmark pairs keep the supplied bicubic (BIC) inputs. An independent numerical check against MATLAB-style
+antialiased bicubic downsampling found a maximum difference of one level per 8-bit channel across all pairs.
 Evaluation uses the stored pixels without resampling. The `original/` folders and additional scales are available for reference.
-
-Two additional archives support visual comparison. `RealSRSet/original/` contains 20 inputs and `RealSR_JPEG/original/`
-contains their 4× super-resolution outputs. Neither provides ground truth. Exclude both from `validation_dirs`.
 
 ### Checkpoint selection
 
@@ -205,9 +211,3 @@ for scale in (2, 4, 8):
 
 The Python return value and CLI JSON contain `datasets` for the individual results and `mean` for the equal-weight averages.
 With `--output results/evaluation/srgan-x4`, predictions go into separate `Set5/` and `Set14/` directories under that path.
-
-[imagenet]: https://huggingface.co/datasets/ChangyuLiu/ImageNet
-[benchmarks]: https://huggingface.co/datasets/ChangyuLiu/sr-benchmarks
-[train-sums]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/resolve/main/SHA256SUMS
-[images]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/resolve/main/images.sha256
-[benchmark-sums]: https://huggingface.co/datasets/ChangyuLiu/sr-benchmarks/resolve/main/SHA256SUMS

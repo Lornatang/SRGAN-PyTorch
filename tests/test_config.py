@@ -24,12 +24,12 @@ def test_recipe(stage, scale):
     """Load each supplied recipe and infer its associated model.
 
     Args:
-        stage: Reconstruction or adversarial training stage.
-        scale: Upscale factor.
+        stage (str): Reconstruction or adversarial training stage.
+        scale (int): Upscale factor.
     """
     from srgan.config import load_config
 
-    config = load_config(ROOT / "configs" / f"{stage}-x{scale}.yaml")
+    config = load_config(Path(ROOT, "configs", f"{stage}-x{scale}.yaml"))
     assert config.scale == scale and config.stage == stage
     assert config.name == f"{stage}-x{scale}"
     assert config.train_dir == "datasets/ImageNet"
@@ -46,7 +46,7 @@ def test_invalid_training_settings(options):
     """Reject invalid settings before starting an experiment.
 
     Args:
-        options: Invalid field overrides.
+        options (dict): Invalid field overrides.
     """
     from srgan.config import Config
 
@@ -58,11 +58,11 @@ def test_unknown_option_has_a_useful_error(tmp_path):
     """Point out a misspelled option.
 
     Args:
-        tmp_path: Temporary recipe directory.
+        tmp_path (Path): Temporary recipe directory.
     """
     from srgan.config import load_config
 
-    path = tmp_path / "invalid.yaml"
+    path = Path(tmp_path, "invalid.yaml")
     path.write_text("learing_rate: 0.1")
     with pytest.raises(ValueError, match="learing_rate"):
         load_config(path)
@@ -74,8 +74,8 @@ def test_artifact_locations():
 
     assert PRETRAINED_DIR == Path("results/pretrained_models")
     assert TRAIN_DIR == Path("results/train")
-    config = load_config(ROOT / "configs/srgan-x4.yaml")
-    assert Path(config.initial_weights) == PRETRAINED_DIR / "srresnet-x4.pt"
+    config = load_config(Path(ROOT, "configs", "srgan-x4.yaml"))
+    assert Path(config.initial_weights) == Path(PRETRAINED_DIR, "srresnet-x4.pt")
 
 
 def test_default_dataset_paths():
@@ -92,7 +92,7 @@ def test_invalid_validation_directories(directories):
     """Reject empty or ambiguous validation sets before training.
 
     Args:
-        directories: Invalid dataset roots or colliding dataset names.
+        directories (list): Invalid dataset roots or colliding dataset names.
     """
     from srgan import Config
 
@@ -105,7 +105,7 @@ def test_wrong_scalar_types_are_invalid(name):
     """Reject text in numeric and Boolean settings with a configuration error.
 
     Args:
-        name: Setting to validate.
+        name (str): Setting to validate.
     """
     from srgan import Config
 

@@ -29,10 +29,10 @@ def download_weights(model: str) -> Path:
     """Fetch one released model or reuse a verified local file.
 
     Args:
-        model: Model stem such as srgan-x4.
+        model (str): Model stem such as srgan-x4.
 
     Returns:
-        Path to the verified local weights.
+        Path: Path to the verified local weights.
 
     Raises:
         ValueError: If the name is unknown or the contents fail verification.
@@ -40,7 +40,7 @@ def download_weights(model: str) -> Path:
     name = f"{model}.pt"
     if name not in CHECKSUMS:
         raise ValueError(f"Unknown model: {model}")
-    target = PRETRAINED_DIR / name
+    target = Path(PRETRAINED_DIR, name)
     if target.is_file():
         if hashlib.sha256(target.read_bytes()).hexdigest() != CHECKSUMS[name]:
             raise ValueError(f"Checksum mismatch: {target}. Move the file aside before retrying.")

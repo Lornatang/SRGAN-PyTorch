@@ -21,7 +21,7 @@ class ResidualBlock(nn.Module):
         """Create the residual branch.
 
         Args:
-            channels: Number of input and output features.
+            channels (int): Number of input and output features.
         """
         super().__init__()
         self.body = nn.Sequential(
@@ -36,10 +36,10 @@ class ResidualBlock(nn.Module):
         """Add the learned residual.
 
         Args:
-            x: Low-resolution features.
+            x (Tensor): Low-resolution features.
 
         Returns:
-            Features with the same shape as the input.
+            Tensor: Features with the same shape as the input.
         """
         return self.body(x) + x
 
@@ -51,9 +51,9 @@ class Generator(nn.Module):
         """Construct the feature extractor, residual trunk and upsampler.
 
         Args:
-            scale: Magnification of 2, 4 or 8.
-            channels: Width of the low-resolution features.
-            blocks: Number of residual blocks.
+            scale (int): Magnification of 2, 4 or 8.
+            channels (int, optional): Width of the low-resolution features. Defaults to ``64``.
+            blocks (int, optional): Number of residual blocks. Defaults to ``16``.
         """
         super().__init__()
         if scale not in (2, 4, 8):
@@ -76,10 +76,10 @@ class Generator(nn.Module):
         """Upscale a batch of images.
 
         Args:
-            x: Float RGB tensor with shape (N, 3, H, W).
+            x (Tensor): Float RGB tensor with shape (N, 3, H, W).
 
         Returns:
-            Super-resolved RGB images clamped to [0, 1].
+            Tensor: Super-resolved RGB images clamped to [0, 1].
         """
         features = self.head(x)
         fused = features + self.fusion(self.trunk(features))

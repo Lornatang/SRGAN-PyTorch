@@ -23,7 +23,7 @@ class Discriminator(nn.Module):
         """Construct alternating stride-one and stride-two convolutions.
 
         Args:
-            channels: Width of the first convolution.
+            channels (int, optional): Width of the first convolution. Defaults to ``64``.
         """
         super().__init__()
         self.architecture = dict(channels=channels)
@@ -44,10 +44,10 @@ class Discriminator(nn.Module):
         """Score a batch of real or reconstructed image patches.
 
         Args:
-            x: Batch of RGB crops.
+            x (Tensor): Batch of RGB crops.
 
         Returns:
-            One raw logit per crop.
+            Tensor: One raw logit per crop.
         """
         if x.shape[-2:] != (self.crop_size, self.crop_size):
             raise ValueError("Discriminator expects 96x96 crops")

@@ -25,10 +25,10 @@ def image_paths(directory: Path) -> list[Path]:
     """List image files in a deterministic order.
 
     Args:
-        directory: Folder containing the images.
+        directory (Path): Folder containing the images.
 
     Returns:
-        Sorted image paths.
+        list[Path]: Sorted image paths.
     """
     paths = sorted(p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
     if not paths:
@@ -40,10 +40,10 @@ def to_tensor(bgr: np.ndarray) -> Tensor:
     """Convert an OpenCV image to a tensor.
 
     Args:
-        bgr: Unsigned 8-bit HWC image in BGR order.
+        bgr (np.ndarray): Unsigned 8-bit HWC image in BGR order.
 
     Returns:
-        Float RGB image in CHW order, scaled to [0, 1].
+        Tensor: Float RGB image in CHW order, scaled to [0, 1].
     """
     if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
         raise ValueError("Expected an 8-bit BGR image")
@@ -54,10 +54,10 @@ def read_image(path: Path) -> Tensor:
     """Load a color image.
 
     Args:
-        path: Image file to decode.
+        path (Path): Image file to decode.
 
     Returns:
-        A normalized RGB tensor.
+        Tensor: A normalized RGB tensor.
     """
     image = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if image is None:
@@ -69,10 +69,10 @@ def to_bgr(image: Tensor) -> np.ndarray:
     """Convert normalized RGB to a writable image.
 
     Args:
-        image: A single CHW tensor.
+        image (Tensor): A single CHW tensor.
 
     Returns:
-        An 8-bit HWC array in BGR order.
+        np.ndarray: An 8-bit HWC array in BGR order.
     """
     rgb = image.detach().permute(1, 2, 0).mul(255).clamp(0, 255).byte().cpu().numpy()
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
@@ -82,8 +82,8 @@ def write_image(path: Path, bgr: np.ndarray) -> None:
     """Save an image and report encoder failures.
 
     Args:
-        path: Destination including the file extension.
-        bgr: OpenCV image.
+        path (Path): Destination including the file extension.
+        bgr (np.ndarray): OpenCV image.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     if not cv2.imwrite(str(path), bgr):

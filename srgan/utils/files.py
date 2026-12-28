@@ -22,10 +22,10 @@ def atomic_output(path: Path) -> Iterator[Path]:
     """Stage a file on the target volume, discarding incomplete writes.
 
     Args:
-        path: Final location of the artifact.
+        path (Path): Final location of the artifact.
 
     Yields:
-        Temporary file path to write and verify before leaving the context.
+        Path: Temporary file path to write and verify before leaving the context.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as handle:

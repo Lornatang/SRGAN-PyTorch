@@ -48,12 +48,26 @@ The generators upscale images. The discriminators score 96 × 96 RGB patches.
 
 ## Datasets
 
-Download the archives from Hugging Face and extract them directly into `datasets/`. Each ZIP already contains its dataset directory.
+The recipes read a local directory layout. One generic script downloads Hugging Face snapshots with `hf download`, detects the parquet schema, and places both training and validation datasets:
 
-| Purpose | Dataset | Required archives |
-| --- | --- | --- |
-| Training | [ImageNet subset][imagenet] · 4,891 full-resolution JPEG images | [ImageNet.zip][train-zip] |
-| Default validation | [Super-resolution benchmarks][benchmarks] · 5 and 14 image pairs per scale | [Set5.zip][set5-zip], [Set14.zip][set14-zip] |
+```shell
+python -m pip install -e ".[data]"
+python scripts/prepare_hf_datasets.py ChangyuLiu/ImageNet ChangyuLiu/Set5 ChangyuLiu/Set14
+```
+
+`scripts/prepare_hf_datasets.py` accepts any Hugging Face dataset repository ID or local snapshot directory. It auto-detects two layouts:
+
+- Images (`filename`, `image`) -> `datasets/<name>/` flat originals.
+- Pairs (`filename`, `scale`, `lr`, `gt`) -> `datasets/<name>/x{scale}/lr/` and `x{scale}/gt/`.
+
+The default split preference is `train`, then `test`, then `validation`. Use `--split` to override. Other options are `--scales 2 4 8`, `--filter-regex`, `--include` (passed to `hf download`), `--download-root`, and `--output-root`.
+
+```shell
+python scripts/prepare_hf_datasets.py ChangyuLiu/Set14 --scales 2 4 8
+python scripts/prepare_hf_datasets.py downloads/hf/ImageNet downloads/hf/Set5
+```
+
+Local snapshot paths are converted without network access. Output directories must be empty; original image bytes are preserved. The [experiment guide](docs/experiments.md#inputs) lists these repositories and options.
 
 The 4× recipes use the following layout. Keep the dataset names as shown and use lowercase subdirectories.
 
@@ -72,7 +86,7 @@ datasets/
     x4/lr/baboon.png
 ```
 
-See [dataset setup](docs/experiments.md#inputs) for download commands, checksums and other available benchmarks.
+See [dataset setup](docs/experiments.md#inputs) for conversion details and options.
 
 ## Evaluate
 
@@ -86,7 +100,7 @@ validation_dirs:
   - datasets/Set14
 ```
 
-Keep one entry to evaluate a single dataset or add another paired benchmark such as `datasets/Urban100`.
+Keep one entry to evaluate a single dataset or include both Set5 and Set14.
 The command reports PSNR and SSIM for each dataset and their equally weighted means.
 
 ```shell
@@ -167,8 +181,3 @@ The project is distributed under the [Apache License 2.0](LICENSE).
 
 [paper]: https://arxiv.org/abs/1609.04802
 [release]: https://github.com/Lornatang/srgan/releases/tag/v1.0.0
-[imagenet]: https://huggingface.co/datasets/ChangyuLiu/ImageNet
-[benchmarks]: https://huggingface.co/datasets/ChangyuLiu/sr-benchmarks
-[train-zip]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/resolve/main/ImageNet.zip
-[set5-zip]: https://huggingface.co/datasets/ChangyuLiu/sr-benchmarks/resolve/main/Set5.zip
-[set14-zip]: https://huggingface.co/datasets/ChangyuLiu/sr-benchmarks/resolve/main/Set14.zip

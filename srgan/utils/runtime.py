@@ -18,10 +18,10 @@ def resolve_device(name: str) -> torch.device:
     """Resolve automatic selection and validate requested hardware.
 
     Args:
-        name: Auto, CPU or a CUDA device string.
+        name (str): Auto, CPU or a CUDA device string.
 
     Returns:
-        A usable PyTorch device.
+        torch.device: A usable PyTorch device.
     """
     if name == "auto":
         name = "cuda" if torch.cuda.is_available() else "cpu"

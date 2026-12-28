@@ -12,6 +12,7 @@
 # limitations under the License.
 # ==============================================================================
 import random
+from pathlib import Path
 
 import pytest
 import torch
@@ -24,14 +25,14 @@ def test_portable_weights(tmp_path, kind):
     """Reconstruct the correct network from a standalone file.
 
     Args:
-        tmp_path: Temporary model directory.
-        kind: Network role to export.
+        tmp_path (Path): Temporary model directory.
+        kind (str): Network role to export.
     """
     from srgan.utils.checkpoint import load_weights, save_weights
 
     model = Generator(4, 8, 1) if kind == "generator" else Discriminator(4)
     model.eval()
-    path = tmp_path / "net.pt"
+    path = Path(tmp_path, "net.pt")
     save_weights(path, model)
     loaded = load_weights(path, kind)
     size = 8 if kind == "generator" else 96
@@ -45,7 +46,7 @@ def test_resume_retains_best_optimizer_and_random_stream(tmp_path):
     """Restore the best score even after a worse epoch and resume the same RNG streams.
 
     Args:
-        tmp_path: Temporary checkpoint directory.
+        tmp_path (Path): Temporary checkpoint directory.
     """
     from srgan.utils.checkpoint import Progress, restore_checkpoint, save_checkpoint
 
@@ -57,7 +58,7 @@ def test_resume_retains_best_optimizer_and_random_stream(tmp_path):
     progress = Progress()
     assert progress.record(31.0, 0.8)
     assert not progress.record(29.0, 0.9)
-    path = tmp_path / "last.pt"
+    path = Path(tmp_path, "last.pt")
     save_checkpoint(path, progress, components, {"scale": 4})
     sample = random.random(), torch.rand(2)
     opt.param_groups[0]["lr"] = 1

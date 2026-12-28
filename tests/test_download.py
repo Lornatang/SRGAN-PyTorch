@@ -12,6 +12,7 @@
 # limitations under the License.
 # ==============================================================================
 import hashlib
+from pathlib import Path
 
 import pytest
 
@@ -20,14 +21,14 @@ def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):
     """Keep a verified copy usable when the upstream file disappears.
 
     Args:
-        tmp_path: Isolated artifact root.
-        monkeypatch: Fixture redirecting release requests to local files.
+        tmp_path (Path): Isolated artifact root.
+        monkeypatch (pytest.MonkeyPatch): Fixture redirecting release requests to local files.
     """
     from srgan import download
 
     name = "srgan-x4.pt"
     payload = b"test weight bytes"
-    source = tmp_path / name
+    source = Path(tmp_path, name)
     source.write_bytes(payload)
     monkeypatch.setattr(download, "RELEASE_URL", tmp_path.as_uri())
     monkeypatch.setitem(download.CHECKSUMS, name, hashlib.sha256(payload).hexdigest())
@@ -42,14 +43,14 @@ def test_bad_checksum_keeps_destination_clean(tmp_path, monkeypatch):
     """Never publish bytes that fail the embedded release manifest.
 
     Args:
-        tmp_path: Local release and destination.
-        monkeypatch: Fixture redirecting requests to the local release.
+        tmp_path (Path): Local release and destination.
+        monkeypatch (pytest.MonkeyPatch): Fixture redirecting requests to the local release.
     """
     from srgan import download
 
     monkeypatch.setattr(download, "RELEASE_URL", tmp_path.as_uri())
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "srgan-x2.pt").write_bytes(b"truncated model")
+    Path(tmp_path, "srgan-x2.pt").write_bytes(b"truncated model")
     with pytest.raises(ValueError, match="Checksum"):
         download.download_weights("srgan-x2")
-    assert not (tmp_path / "results/pretrained_models/srgan-x2.pt").exists()
+    assert not Path(tmp_path, "results", "pretrained_models", "srgan-x2.pt").exists()

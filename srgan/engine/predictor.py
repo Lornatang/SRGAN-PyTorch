@@ -28,9 +28,9 @@ class Predictor:
         """Select a device and load the generator once.
 
         Args:
-            weights: Standalone generator file.
-            device: Auto, CPU or a CUDA device.
-            half: Run the network in float16 on CUDA.
+            weights (str | Path): Standalone generator file.
+            device (str, optional): Auto, CPU or a CUDA device. Defaults to ``'auto'``.
+            half (bool, optional): Run the network in float16 on CUDA. Defaults to ``False``.
         """
         self.device = resolve_device(device)
         if half and self.device.type != "cuda":
@@ -43,10 +43,10 @@ class Predictor:
         """Run one image through the network.
 
         Args:
-            image: Normalized RGB tensor.
+            image (torch.Tensor): Normalized RGB tensor.
 
         Returns:
-            The reconstructed BGR array.
+            np.ndarray: The reconstructed BGR array.
         """
         batch = image.unsqueeze(0).to(self.device, dtype=self.dtype)
         return to_bgr(self.model(batch)[0])
@@ -55,10 +55,10 @@ class Predictor:
         """Upscale a BGR array.
 
         Args:
-            image: HWC uint8 array as returned by OpenCV.
+            image (np.ndarray): HWC uint8 array as returned by OpenCV.
 
         Returns:
-            Upscaled array in the same channel order and type.
+            np.ndarray: Upscaled array in the same channel order and type.
         """
         return self._predict(to_tensor(image))
 
@@ -66,12 +66,12 @@ class Predictor:
         """Upscale one file or a folder of images.
 
         Args:
-            source: Input file or directory.
-            output: Output file or corresponding directory.
+            source (str | Path): Input file or directory.
+            output (str | Path): Output file or corresponding directory.
         """
         source, output = Path(source), Path(output)
         folder = source.is_dir()
         if source.resolve() == output.resolve():
             raise ValueError("Choose an output distinct from the input")
         for path in image_paths(source) if folder else [source]:
-            write_image(output / path.name if folder else output, self._predict(read_image(path)))
+            write_image(Path(output, path.name) if folder else output, self._predict(read_image(path)))

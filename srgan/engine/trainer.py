@@ -39,11 +39,11 @@ def training_loader(config: Config, device: torch.device) -> DataLoader:
     """Build shuffled full batches of training patches.
 
     Args:
-        config: Training data and worker settings.
-        device: Destination for the batches.
+        config (Config): Training data and worker settings.
+        device (torch.device): Destination for the batches.
 
     Returns:
-        A shuffled training loader.
+        DataLoader: A shuffled training loader.
     """
     dataset = TrainingDataset(Path(config.train_dir), config.scale, config.patch_size)
     if len(dataset) < config.batch_size:
@@ -65,10 +65,10 @@ class Trainer:
         """Initialize the selected training stage.
 
         Args:
-            config: Validated recipe.
-            device: Target for model parameters and batches.
-            resume: Full checkpoint to restore instead of initializing weights.
-            features: Optional frozen perceptual extractor for adversarial training.
+            config (Config): Validated recipe.
+            device (torch.device): Target for model parameters and batches.
+            resume (Path | None): Full checkpoint to restore instead of initializing weights.
+            features (nn.Module | None): Optional frozen perceptual extractor for adversarial training.
         """
         self.config = config
         self.device = device
@@ -97,11 +97,11 @@ class Trainer:
         """Prepare a network and include its state in the shared checkpoint.
 
         Args:
-            name: Unique network role.
-            model: Trainable network.
+            name (str): Unique network role.
+            model (nn.Module): Trainable network.
 
         Returns:
-            Configured optimizer for the network.
+            Adam: Configured optimizer for the network.
         """
         cfg = self.config
         model.to(self.device)
@@ -121,9 +121,9 @@ class Trainer:
         """Advance EMA and mark schedulers only after a successful parameter update.
 
         Args:
-            optimizer: Optimizer whose step was accepted by the gradient scaler.
-            args: Positional arguments supplied by the PyTorch hook.
-            kwargs: Keyword arguments supplied by the PyTorch hook.
+            optimizer (Optimizer): Optimizer whose step was accepted by the gradient scaler.
+            args (tuple): Positional arguments supplied by the PyTorch hook.
+            kwargs (dict): Keyword arguments supplied by the PyTorch hook.
         """
         self.stepped.add(optimizer)
         if optimizer is self.g_optimizer and self.ema is not None:
@@ -133,8 +133,8 @@ class Trainer:
         """Backpropagate one objective and step its optimizer.
 
         Args:
-            loss: Differentiable scalar.
-            optimizer: Owner of the trainable parameters.
+            loss (Tensor): Differentiable scalar.
+            optimizer (Adam): Owner of the trainable parameters.
         """
         optimizer.zero_grad(set_to_none=True)
         self.scaler.scale(loss).backward()
@@ -144,11 +144,11 @@ class Trainer:
         """Apply reconstruction and, when enabled, alternating GAN updates.
 
         Args:
-            lr: Low-resolution inputs on the selected device.
-            gt: Paired training targets.
+            lr (Tensor): Low-resolution inputs on the selected device.
+            gt (Tensor): Paired training targets.
 
         Returns:
-            Detached per-batch loss values.
+            dict[str, Tensor]: Detached per-batch loss values.
         """
         cfg = self.config
         gan = cfg.stage == "srgan"
@@ -181,13 +181,13 @@ class Trainer:
         """Train, validate and persist every completed epoch.
 
         Args:
-            training: Shuffled training batches.
-            validation: Paired images grouped by dataset name.
-            run: Experiment directory.
+            training (DataLoader): Shuffled training batches.
+            validation (dict[str, DataLoader]): Paired images grouped by dataset name.
+            run (Path): Experiment directory.
         """
         from torch.utils.tensorboard import SummaryWriter
 
-        with SummaryWriter(str(run / "tensorboard")) as writer:
+        with SummaryWriter(str(Path(run, "tensorboard"))) as writer:
             while self.progress.epoch < self.config.epochs:
                 self.stepped.clear()
                 self.generator.train()
@@ -202,12 +202,12 @@ class Trainer:
                         scheduler.step()
                 metrics = score(self.generator, validation, self.config, self.device)
                 improved = self.progress.record(**metrics["mean"])
-                save_weights(run / "generator.pt", self.generator)
+                save_weights(Path(run, "generator.pt"), self.generator)
                 if self.config.stage == "srgan":
-                    save_weights(run / "discriminator.pt", self.discriminator)
+                    save_weights(Path(run, "discriminator.pt"), self.discriminator)
                 if improved:
-                    save_weights(run / "best.pt", self.generator)
-                save_checkpoint(run / "last.pt", self.progress, self.components, self.config.resume_settings())
+                    save_weights(Path(run, "best.pt"), self.generator)
+                save_checkpoint(Path(run, "last.pt"), self.progress, self.components, self.config.resume_settings())
                 record_epoch(run, self.progress, metrics, writer)
 
 
@@ -222,14 +222,14 @@ def train(
     """Start or resume an experiment.
 
     Args:
-        config: Recipe object or YAML path.
-        device: Auto, CPU or a CUDA device.
-        output: Root for newly created run directories.
-        resume: Full checkpoint to continue in its existing run directory.
-        features: Optional perceptual extractor in place of VGG19.
+        config (Config | str | Path): Recipe object or YAML path.
+        device (str, optional): Auto, CPU or a CUDA device. Defaults to ``'auto'``.
+        output (str | Path, optional): Root for newly created run directories. Defaults to ``TRAIN_DIR``.
+        resume (str | Path | None, optional): Full checkpoint to continue in its existing run directory. Defaults to ``None``.
+        features (nn.Module | None, optional): Optional perceptual extractor in place of VGG19. Defaults to ``None``.
 
     Returns:
-        Directory containing the trained weights and full checkpoint.
+        Path: Directory containing the trained weights and full checkpoint.
     """
     cfg = load_config(config)
     target = resolve_device(device)
@@ -239,7 +239,7 @@ def train(
     validation = validation_loaders(cfg)
     checkpoint = Path(resume) if resume else None
     trainer = Trainer(cfg, target, checkpoint, features)
-    run = checkpoint.parent if checkpoint else Path(output) / cfg.name / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    run = checkpoint.parent if checkpoint else Path(output, cfg.name, datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     run.mkdir(parents=True, exist_ok=bool(checkpoint))
     record_run(run, cfg, target)
     trainer.fit(training, validation, run)

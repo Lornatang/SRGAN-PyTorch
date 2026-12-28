@@ -98,11 +98,19 @@ class Config:
 
     @property
     def name(self) -> str:
-        """Return the name shared by the recipe, run and published weights."""
+        """Return the name shared by the recipe, run and published weights.
+
+        Returns:
+            str: Recipe name such as srgan-x4.
+        """
         return f"{self.stage}-x{self.scale}"
 
     def resume_settings(self) -> dict:
-        """Return settings affecting the training state, allowing a longer run."""
+        """Return settings affecting the training state, allowing a longer run.
+
+        Returns:
+            dict: Settings used to validate a resumed run.
+        """
         settings = asdict(self)
         for field in ("initial_weights", "epochs", "log_interval", "workers"):
             del settings[field]
@@ -113,10 +121,10 @@ def load_config(path: Config | str | Path) -> Config:
     """Load a YAML recipe and reject unknown settings.
 
     Args:
-        path: Recipe file or validated configuration.
+        path (Config | str | Path): Recipe file or validated configuration.
 
     Returns:
-        Validated configuration with defaults applied.
+        Config: Validated configuration with defaults applied.
     """
     if isinstance(path, Config):
         return path

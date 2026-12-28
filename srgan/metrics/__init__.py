@@ -23,7 +23,7 @@ def _gaussian_kernel() -> Tensor:
     """Build one axis of the separable 11 by 11 SSIM window.
 
     Returns:
-        A normalized Gaussian row with standard deviation 1.5.
+        Tensor: A normalized Gaussian row with standard deviation 1.5.
     """
     offsets = torch.arange(-5, 6, dtype=torch.float64)
     weights = torch.exp(-offsets.square() / (2 * 1.5**2))
@@ -34,11 +34,11 @@ def _ssim(x: Tensor, y: Tensor) -> Tensor:
     """Measure structural similarity using quantized pixel intensities.
 
     Args:
-        x: Predicted image batch in [0, 1].
-        y: Target image batch in [0, 1].
+        x (Tensor): Predicted image batch in [0, 1].
+        y (Tensor): Target image batch in [0, 1].
 
     Returns:
-        One SSIM score per image, including negative correlations.
+        Tensor: One SSIM score per image, including negative correlations.
     """
     # Subtracting nearly equal second moments in float32 can produce SSIM above one on flat patches.
     x, y = (x * 255).round().double(), (y * 255).round().double()
@@ -50,10 +50,10 @@ def _ssim(x: Tensor, y: Tensor) -> Tensor:
         """Compute local means independently for each channel.
 
         Args:
-            value: Per-pixel intensity or product.
+            value (Tensor): Per-pixel intensity or product.
 
         Returns:
-            Gaussian-weighted means over valid windows.
+            Tensor: Gaussian-weighted means over valid windows.
         """
         rows = F.conv2d(value, horizontal, groups=channels)
         return F.conv2d(rows, vertical, groups=channels)
@@ -71,13 +71,13 @@ def image_quality(sr: Tensor, gt: Tensor, border: int, y_only: bool = True) -> t
     """Measure PSNR and SSIM after optional BT.601 luminance conversion.
 
     Args:
-        sr: Predicted RGB images, NCHW in [0, 1].
-        gt: Corresponding ground truth images.
-        border: Pixels removed from each edge before evaluation.
-        y_only: Evaluate luminance instead of the three RGB channels.
+        sr (Tensor): Predicted RGB images, NCHW in [0, 1].
+        gt (Tensor): Corresponding ground truth images.
+        border (int): Pixels removed from each edge before evaluation.
+        y_only (bool, optional): Evaluate luminance instead of the three RGB channels. Defaults to ``True``.
 
     Returns:
-        Two vectors of per-image PSNR and SSIM scores.
+        tuple[Tensor, Tensor]: Two vectors of per-image PSNR and SSIM scores.
     """
     if sr.shape != gt.shape or sr.ndim != 4 or sr.size(1) != 3:
         raise ValueError("Expected matching batches of RGB images")

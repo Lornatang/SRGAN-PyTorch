@@ -21,7 +21,7 @@ def test_generator_resolution_and_range(scale):
     """Upscale non-square images without leaving the normalized RGB range.
 
     Args:
-        scale: Magnification to exercise.
+        scale (int): Magnification to exercise.
     """
     from srgan.models import Generator
 

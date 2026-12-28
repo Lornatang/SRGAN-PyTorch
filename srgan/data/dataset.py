@@ -28,26 +28,30 @@ class TrainingDataset(Dataset):
         """Index the training originals.
 
         Args:
-            root: Flat directory of high-resolution images.
-            scale: Super-resolution factor.
-            patch_size: Side length of each square target.
+            root (Path): Flat directory of high-resolution images.
+            scale (int): Super-resolution factor.
+            patch_size (int): Side length of each square target.
         """
         self.paths = image_paths(root)
         self.scale = scale
         self.patch_size = patch_size
 
     def __len__(self) -> int:
-        """Return the number of training originals."""
+        """Return the number of training originals.
+
+        Returns:
+            int: Number of training originals.
+        """
         return len(self.paths)
 
     def __getitem__(self, index: int) -> dict:
         """Crop and augment an original before creating its low-resolution input.
 
         Args:
-            index: Position in the sorted list of originals.
+            index (int): Position in the sorted list of originals.
 
         Returns:
-            Aligned RGB tensors and the source file name.
+            dict: Aligned RGB tensors and the source file name.
         """
         path = self.paths[index]
         gt = random_patch(read_image(path), self.patch_size)
@@ -61,11 +65,11 @@ class PairedDataset(Dataset):
         """Require one matching target for every input and vice versa.
 
         Args:
-            root: Scale directory containing gt and lr.
-            scale: Expected ratio of target to input dimensions.
+            root (Path): Scale directory containing gt and lr.
+            scale (int): Expected ratio of target to input dimensions.
         """
-        self.gt_dir = root / "gt"
-        self.paths = image_paths(root / "lr")
+        self.gt_dir = Path(root, "gt")
+        self.paths = image_paths(Path(root, "lr"))
         self.scale = scale
         targets = {path.name for path in image_paths(self.gt_dir)}
         unmatched = targets ^ {path.name for path in self.paths}
@@ -73,21 +77,25 @@ class PairedDataset(Dataset):
             raise FileNotFoundError(f"Unpaired image in {root}: {min(unmatched)}")
 
     def __len__(self) -> int:
-        """Return the number of image pairs."""
+        """Return the number of image pairs.
+
+        Returns:
+            int: Number of image pairs.
+        """
         return len(self.paths)
 
     def __getitem__(self, index: int) -> dict:
         """Read a pair and verify the spatial scale.
 
         Args:
-            index: Position in the sorted input list.
+            index (int): Position in the sorted input list.
 
         Returns:
-            Normalized RGB tensors and their common file name.
+            dict: Normalized RGB tensors and their common file name.
         """
         path = self.paths[index]
         lr = read_image(path)
-        gt = read_image(self.gt_dir / path.name)
+        gt = read_image(Path(self.gt_dir, path.name))
         if gt.shape[-2:] != tuple(side * self.scale for side in lr.shape[-2:]):
             raise ValueError(f"Image size mismatch at scale {self.scale}: {path.name}")
         return {"lr": lr, "gt": gt, "name": path.name}
