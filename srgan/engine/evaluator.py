@@ -46,7 +46,7 @@ def validation_loaders(config: Config) -> dict[str, DataLoader]:
     loaders = {}
     for root in map(Path, config.validation_dirs):
         dataset = PairedDataset(Path(root, f"x{config.scale}"), config.scale)
-        loaders[root.name] = DataLoader(dataset, batch_size=1, generator=torch.Generator())
+        loaders[root.name] = DataLoader(dataset, batch_size=1)
     return loaders
 
 
@@ -66,7 +66,10 @@ def _score_dataset(model: nn.Module, loader: DataLoader, config: Config, device:
     totals = torch.zeros(2, device=device, dtype=torch.float64)
     count = 0
     for batch in loader:
-        sr = model(batch["lr"].to(device))
+        lr = batch["lr"].to(device)
+        if device.type == "cuda":
+            lr = lr.contiguous(memory_format=torch.channels_last)
+        sr = model(lr)
         scores = image_quality(sr, batch["gt"].to(device), config.scale, config.y_only)
         totals += torch.stack(scores).sum(dim=1)
         count += len(sr)
@@ -114,4 +117,6 @@ def evaluate(config: Config | str | Path, weights: str | Path | None = None, dev
     model = load_weights(Path(weights) if weights else Path(PRETRAINED_DIR, f"{recipe.name}.pt"))
     if model.architecture["scale"] != recipe.scale:
         raise ValueError("Generator and evaluation scale differ")
+    if target.type == "cuda":
+        model = model.to(memory_format=torch.channels_last)  # type: ignore[call-overload]
     return score(model.to(target), validation_loaders(recipe), recipe, target, Path(output) if output else None)

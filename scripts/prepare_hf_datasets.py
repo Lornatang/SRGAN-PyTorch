@@ -146,6 +146,19 @@ def unique(names: list[str], source: Path) -> None:
         seen.add(key)
 
 
+def check_destination(output: Path) -> None:
+    """Reject a destination that is a file or non-empty directory.
+
+    Args:
+        output (Path): Intended dataset directory.
+
+    Raises:
+        FileExistsError: If output exists and is not an empty directory.
+    """
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise FileExistsError(f"Dataset destination is not empty: {output}")
+
+
 def convert(snapshot: Path, output: Path, args) -> dict:
     """Convert one snapshot into a flat image directory or paired scale directories.
 
@@ -163,8 +176,7 @@ def convert(snapshot: Path, output: Path, args) -> dict:
     """
     import pyarrow.parquet as pq
 
-    if output.exists() and (not output.is_dir() or any(output.iterdir())):
-        raise FileExistsError(f"Dataset destination is not empty: {output}")
+    check_destination(output)
     split, files = parquet_files(snapshot, args.split)
     columns = set(pq.ParquetFile(files[0]).schema_arrow.names)
     pattern = re.compile(args.filter_regex) if args.filter_regex else None
@@ -233,6 +245,7 @@ def run(opts: argparse.Namespace) -> int:
         for source in opts.sources:
             name = source.split("/")[-1] if REPO.fullmatch(source) else Path(source).name
             output = Path(opts.output_root, name)
+            check_destination(output)
             snapshot = resolve(source, opts.download_root, opts.include)
             report = convert(snapshot, output, opts)
             print(f"{name} [{report['split']}]: {report['kind']} {report['count']} -> {output}")

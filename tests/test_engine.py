@@ -255,3 +255,51 @@ def test_prediction_cannot_replace_input(recipe):
     source = Path(root, "lr", "a.png")
     with pytest.raises(ValueError):
         predictor.predict(source, source)
+
+
+def test_trainer_exports_ema_generator(recipe, tmp_path):
+    """Validate and export the EMA generator when enabled.
+
+    Args:
+        recipe (Config): Small training configuration.
+        tmp_path (Path): Temporary data root.
+    """
+    from srgan import train
+
+    images = Path(tmp_path, "images")
+    images.mkdir()
+    image = np.random.default_rng(0).integers(0, 256, (96, 96, 3), dtype=np.uint8)
+    assert cv2.imwrite(str(Path(images, "a.png")), image)
+    assert cv2.imwrite(str(Path(images, "b.png")), image)
+    config = replace(recipe, train_dir=str(images), batch_size=1, epochs=1, ema_decay=0.5, lr_milestones=())
+    run = train(config, device="cpu", output=tmp_path)
+    last = torch.load(Path(run, "last.pt"), weights_only=True)
+    exported = torch.load(Path(run, "generator.pt"), weights_only=True)
+    ema = {key.removeprefix("module."): value for key, value in last["states"]["ema"].items() if key.startswith("module.")}
+    assert exported["parameters"].keys() == ema.keys()
+    for key, value in exported["parameters"].items():
+        torch.testing.assert_close(value, ema[key], rtol=0, atol=0)
+    live = last["states"]["generator"]
+    assert any(not torch.equal(value, live[key]) for key, value in exported["parameters"].items() if "weight" in key)
+
+
+def test_predictor_fuses_batch_norm_without_drifting(recipe, tmp_path):
+    """Keep Predictor outputs close after Conv and BatchNorm fusion.
+
+    Args:
+        recipe (Config): Fixture with a synthetic validation image.
+        tmp_path (Path): Output weight directory.
+    """
+    from srgan import Predictor
+    from srgan.models import Generator
+    from srgan.utils.checkpoint import load_weights, save_weights
+    from srgan.utils.image import read_image, to_bgr
+
+    path = Path(tmp_path, "net.pt")
+    save_weights(path, Generator(2, 8, 1))
+    source = Path(recipe.validation_dirs[0], "x2", "lr", "a.png")
+    fused = Predictor(path, device="cpu")(cv2.imread(str(source)))
+    model = load_weights(path)
+    with torch.inference_mode():
+        raw = to_bgr(model(read_image(source).unsqueeze(0))[0])
+    np.testing.assert_allclose(fused, raw, atol=1)

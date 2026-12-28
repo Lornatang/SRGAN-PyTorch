@@ -238,3 +238,26 @@ def test_main_downloads_and_places_train_and_validation(tmp_path, monkeypatch, c
     assert Path(tmp_path, "out", "train", "a.JPEG").is_file()
     assert Path(tmp_path, "out", "val", "x4", "lr", "a.png").is_file()
     assert Path(tmp_path, "out", "val", "x4", "gt", "a.png").is_file()
+
+
+def test_main_checks_destination_before_download(tmp_path, monkeypatch, capsys):
+    """Reject an occupied destination before resolving repository IDs.
+
+    Args:
+        tmp_path (Path): Temporary output root.
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch fixture.
+        capsys (pytest.CaptureFixture): Output capture fixture.
+    """
+    from scripts import prepare_hf_datasets as script
+
+    occupied = Path(tmp_path, "Set5")
+    occupied.mkdir()
+    Path(occupied, "keep.txt").write_text("keep")
+
+    def fail(*args, **kwargs):
+        """Fail if resolution is attempted."""
+        raise AssertionError("resolve should not run")
+
+    monkeypatch.setattr(script, "resolve", fail)
+    assert script.run(script.get_opts(["org/Set5", "--output-root", str(tmp_path)])) == 1
+    assert "not empty" in capsys.readouterr().err

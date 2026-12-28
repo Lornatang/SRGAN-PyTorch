@@ -28,7 +28,7 @@ class ContentLoss(nn.Module):
         """
         super().__init__()
         if features is None:
-            features = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:36]
+            features = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:35]
         self.features = features.eval().requires_grad_(False)
         self.normalize = Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
 

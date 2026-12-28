@@ -59,7 +59,8 @@ def _ssim(x: Tensor, y: Tensor) -> Tensor:
         return F.conv2d(rows, vertical, groups=channels)
 
     mx, my = smooth(x), smooth(y)
-    vx, vy = smooth(x * x) - mx.square(), smooth(y * y) - my.square()
+    vx = (smooth(x * x) - mx.square()).clamp_min(0)
+    vy = (smooth(y * y) - my.square()).clamp_min(0)
     covariance = smooth(x * y) - mx * my
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
     luminance = (2 * mx * my + c1) / (mx.square() + my.square() + c1)

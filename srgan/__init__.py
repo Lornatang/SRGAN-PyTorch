@@ -11,14 +11,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import sys
-
-if sys.version_info[:2] not in {(3, 12), (3, 13)}:
-    raise ImportError(f"SRGAN requires Python 3.12 or 3.13. Found Python {sys.version_info.major}.{sys.version_info.minor}.")
-
-from .config import Config, load_config
-from .engine.evaluator import evaluate
-from .engine.predictor import Predictor
-from .engine.trainer import train
+from importlib import import_module
+from typing import Any
 
 __all__ = ["Config", "load_config", "train", "evaluate", "Predictor"]
+_EXPORTS = {
+    "Config": ("srgan.config", "Config"),
+    "load_config": ("srgan.config", "load_config"),
+    "train": ("srgan.engine.trainer", "train"),
+    "evaluate": ("srgan.engine.evaluator", "evaluate"),
+    "Predictor": ("srgan.engine.predictor", "Predictor"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Import public API names lazily.
+
+    Args:
+        name (str): Requested attribute name.
+
+    Returns:
+        Any: Public API object.
+
+    Raises:
+        AttributeError: If the name is not exported.
+    """
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attribute = _EXPORTS[name]
+    value = getattr(import_module(module_name), attribute)
+    globals()[name] = value
+    return value

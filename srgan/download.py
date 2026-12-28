@@ -21,7 +21,10 @@ from .utils.files import atomic_output
 
 RELEASE_URL = "https://github.com/Lornatang/srgan/releases/download/v1.0.0"
 CHECKSUMS = {
-    name: digest for digest, name in (line.split() for line in files("srgan").joinpath("SHA256SUMS").read_text(encoding="utf-8").splitlines())
+    name: digest
+    for digest, name in (
+        line.split() for line in files(__package__ or "srgan").joinpath("SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    )
 }
 
 

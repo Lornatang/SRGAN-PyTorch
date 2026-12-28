@@ -15,10 +15,41 @@ from pathlib import Path
 
 import numpy as np
 import torch
+from torch import nn
+from torch.nn.utils.fusion import fuse_conv_bn_eval
 
 from srgan.utils.checkpoint import load_weights
 from srgan.utils.image import image_paths, read_image, to_bgr, to_tensor, write_image
 from srgan.utils.runtime import resolve_device
+
+
+def _fuse_conv_bn(model: nn.Module) -> nn.Module:
+    """Fuse Conv2d and BatchNorm2d pairs for evaluation.
+
+    Args:
+        model (nn.Module): Evaluation-mode network.
+
+    Returns:
+        nn.Module: Network with fused Sequential conv-batch blocks.
+    """
+    for name, child in list(model.named_children()):
+        if isinstance(child, nn.Sequential):
+            fused: list[nn.Module] = []
+            children = list(child)
+            index = 0
+            while index < len(children):
+                first = children[index]
+                second = children[index + 1] if index + 1 < len(children) else None
+                if isinstance(first, nn.Conv2d) and isinstance(second, nn.BatchNorm2d):
+                    fused.append(fuse_conv_bn_eval(first, second))
+                    index += 2
+                else:
+                    fused.append(_fuse_conv_bn(first))
+                    index += 1
+            setattr(model, name, nn.Sequential(*fused))
+        else:
+            _fuse_conv_bn(child)
+    return model
 
 
 class Predictor:
@@ -36,7 +67,10 @@ class Predictor:
         if half and self.device.type != "cuda":
             raise ValueError("Half precision prediction requires CUDA")
         self.dtype = torch.float16 if half else torch.float32
-        self.model = load_weights(Path(weights)).to(self.device, dtype=self.dtype)
+        model = _fuse_conv_bn(load_weights(Path(weights)))
+        self.model = model.to(self.device, dtype=self.dtype)
+        if self.device.type == "cuda":
+            self.model = self.model.to(memory_format=torch.channels_last)  # type: ignore[call-overload]
 
     @torch.inference_mode()
     def _predict(self, image: torch.Tensor) -> np.ndarray:
@@ -49,6 +83,8 @@ class Predictor:
             np.ndarray: The reconstructed BGR array.
         """
         batch = image.unsqueeze(0).to(self.device, dtype=self.dtype)
+        if self.device.type == "cuda":
+            batch = batch.contiguous(memory_format=torch.channels_last)
         return to_bgr(self.model(batch)[0])
 
     def __call__(self, image: np.ndarray) -> np.ndarray:

@@ -11,8 +11,33 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+from functools import lru_cache
+
 import torch
 from torch import Tensor
+
+
+@lru_cache(maxsize=None)
+def _resize_kernel(length: int, scale: int) -> tuple[Tensor, Tensor]:
+    """Cache antialias weights and reflected indices for one axis.
+
+    Args:
+        length (int): Input length along one axis.
+        scale (int): Integer reduction factor.
+
+    Returns:
+        tuple[Tensor, Tensor]: Normalized weights and reflected sample indices.
+    """
+    offsets = torch.arange(-2 * scale, 2 * scale)
+    distance = (offsets.float() + 0.5).abs() / scale
+    near = 1.5 * distance**3 - 2.5 * distance**2 + 1
+    far = -0.5 * distance**3 + 2.5 * distance**2 - 4 * distance + 2
+    weights = torch.where(distance <= 1, near, far)
+    weights = weights / weights.sum()
+    centers = torch.arange(scale // 2, length, scale)
+    indices = (centers[:, None] + offsets) % (2 * length)
+    indices = torch.minimum(indices, 2 * length - 1 - indices)
+    return weights, indices
 
 
 def _resize_axis(image: Tensor, scale: int) -> Tensor:
@@ -26,16 +51,10 @@ def _resize_axis(image: Tensor, scale: int) -> Tensor:
         Tensor: Image with its last dimension reduced by the given factor.
     """
     length = image.size(-1)
-    # All output pixels share the same sub-pixel offset at integer scales.
-    offsets = torch.arange(-2 * scale, 2 * scale)
-    distance = (offsets.float() + 0.5).abs() / scale
-    near = 1.5 * distance**3 - 2.5 * distance**2 + 1
-    far = -0.5 * distance**3 + 2.5 * distance**2 - 4 * distance + 2
-    weights = torch.where(distance <= 1, near, far)
-    weights = weights / weights.sum()
-    centers = torch.arange(scale // 2, length, scale)
-    indices = (centers[:, None] + offsets) % (2 * length)
-    indices = torch.minimum(indices, 2 * length - 1 - indices)
+    weights, indices = _resize_kernel(length, scale)
+    if weights.device != image.device or weights.dtype != image.dtype:
+        weights = weights.to(image.device, image.dtype)
+        indices = indices.to(image.device)
     return image[..., indices] @ weights
 
 

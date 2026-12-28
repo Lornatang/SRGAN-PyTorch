@@ -49,3 +49,23 @@ def test_content_loss_backpropagates_only_to_generated_pixels():
     loss(sr, torch.zeros_like(sr)).backward()
     assert sr.grad is not None and sr.grad.abs().sum() > 0
     assert not features.weight.requires_grad and features.weight.grad is None
+
+
+def test_content_loss_slices_before_final_relu(monkeypatch):
+    """Use VGG19 features up to conv5_4 before ReLU.
+
+    Args:
+        monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch fixture.
+    """
+    from srgan.losses import content_loss as module
+
+    class FakeVGG(nn.Module):
+        """Minimal VGG container with 38 candidate feature layers."""
+
+        def __init__(self):
+            """Create identity layers for slice verification."""
+            super().__init__()
+            self.features = nn.Sequential(*(nn.Identity() for _ in range(38)))
+
+    monkeypatch.setattr(module, "vgg19", lambda weights=None: FakeVGG())
+    assert len(module.ContentLoss().features) == 35

@@ -14,7 +14,7 @@
 import random
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
 from torch import Tensor, nn
@@ -35,6 +35,18 @@ from .evaluator import score, validation_loaders
 from .experiment import record_epoch, record_run
 
 
+def _init_worker(worker_id: int) -> None:
+    """Limit worker thread pools to avoid CPU oversubscription.
+
+    Args:
+        worker_id (int): DataLoader worker index.
+    """
+    import cv2
+
+    cv2.setNumThreads(1)
+    torch.set_num_threads(1)
+
+
 def training_loader(config: Config, device: torch.device) -> DataLoader:
     """Build shuffled full batches of training patches.
 
@@ -48,6 +60,9 @@ def training_loader(config: Config, device: torch.device) -> DataLoader:
     dataset = TrainingDataset(Path(config.train_dir), config.scale, config.patch_size)
     if len(dataset) < config.batch_size:
         raise ValueError("Training images must fill at least one batch")
+    options: dict[str, Any] = {}
+    if config.workers:
+        options = {"prefetch_factor": 2, "worker_init_fn": _init_worker}
     return DataLoader(
         dataset,
         batch_size=config.batch_size,
@@ -55,6 +70,7 @@ def training_loader(config: Config, device: torch.device) -> DataLoader:
         num_workers=config.workers,
         pin_memory=device.type == "cuda",
         drop_last=True,
+        **options,
     )
 
 
@@ -91,7 +107,19 @@ class Trainer:
             self.discriminator = Discriminator(config.channels)
             self.d_optimizer = self._register("discriminator", self.discriminator)
             self.content = ContentLoss(features).to(device)
+            if device.type == "cuda":
+                self.content.features.to(memory_format=torch.channels_last)  # type: ignore[call-overload]
         self.progress = restore_checkpoint(resume, self.components, config.resume_settings()) if resume else Progress()
+
+    def _export_generator(self) -> Generator:
+        """Return the generator used for validation and export.
+
+        Returns:
+            Generator: EMA generator when configured, otherwise the live generator.
+        """
+        if self.ema is None:
+            return self.generator
+        return cast(Generator, self.ema.module)
 
     def _register(self, name: str, model: nn.Module) -> Adam:
         """Prepare a network and include its state in the shared checkpoint.
@@ -105,6 +133,8 @@ class Trainer:
         """
         cfg = self.config
         model.to(self.device)
+        if self.device.type == "cuda":
+            model.to(memory_format=torch.channels_last)  # type: ignore[call-overload]
         if cfg.compile:
             model.compile()
         optimizer = Adam(model.parameters(), lr=cfg.learning_rate, eps=cfg.adam_eps)
@@ -152,19 +182,31 @@ class Trainer:
         """
         cfg = self.config
         gan = cfg.stage == "srgan"
+        if self.device.type == "cuda":
+            lr = lr.contiguous(memory_format=torch.channels_last)
+            gt = gt.contiguous(memory_format=torch.channels_last)
         with torch.autocast(self.device.type, enabled=self.amp):
             sr = self.generator(lr)
-            losses = {"pixel": cfg.pixel_weight * F.mse_loss(sr, gt)}
-            total = losses["pixel"]
+            losses: dict[str, Tensor] = {}
+            total = torch.zeros((), device=sr.device)
+            if cfg.pixel_weight:
+                losses["pixel"] = cfg.pixel_weight * F.mse_loss(sr, gt)
+                total = total + losses["pixel"]
             if gan:
-                self.discriminator.eval().requires_grad_(False)
-                prediction = self.discriminator(sr)
-                losses["content"] = cfg.content_weight * self.content(sr, gt)
-                losses["adversarial"] = cfg.adversarial_weight * F.binary_cross_entropy_with_logits(prediction, torch.ones_like(prediction))
-                total = total + losses["content"] + losses["adversarial"]
-        self._optimize(total, self.g_optimizer)
+                if cfg.content_weight:
+                    losses["content"] = cfg.content_weight * self.content(sr, gt)
+                    total = total + losses["content"]
+                if cfg.adversarial_weight:
+                    self.discriminator.eval().requires_grad_(False)
+                    prediction = self.discriminator(sr)
+                    losses["adversarial"] = cfg.adversarial_weight * F.binary_cross_entropy_with_logits(
+                        prediction, torch.ones_like(prediction)
+                    )
+                    total = total + losses["adversarial"]
+        if total.requires_grad:
+            self._optimize(total, self.g_optimizer)
         losses["generator"] = total
-        if gan:
+        if gan and cfg.adversarial_weight:
             self.discriminator.train().requires_grad_(True)
             with torch.autocast(self.device.type, enabled=self.amp):
                 real = self.discriminator(gt)
@@ -200,15 +242,17 @@ class Trainer:
                 for scheduler in self.schedulers:
                     if scheduler.optimizer in self.stepped:
                         scheduler.step()
-                metrics = score(self.generator, validation, self.config, self.device)
+                exported = self._export_generator()
+                metrics = score(exported, validation, self.config, self.device)
                 improved = self.progress.record(**metrics["mean"])
-                save_weights(Path(run, "generator.pt"), self.generator)
-                if self.config.stage == "srgan":
-                    save_weights(Path(run, "discriminator.pt"), self.discriminator)
                 if improved:
-                    save_weights(Path(run, "best.pt"), self.generator)
+                    save_weights(Path(run, "best.pt"), exported)
                 save_checkpoint(Path(run, "last.pt"), self.progress, self.components, self.config.resume_settings())
                 record_epoch(run, self.progress, metrics, writer)
+        exported = self._export_generator()
+        save_weights(Path(run, "generator.pt"), exported)
+        if self.config.stage == "srgan":
+            save_weights(Path(run, "discriminator.pt"), self.discriminator)
 
 
 def train(
@@ -235,6 +279,9 @@ def train(
     target = resolve_device(device)
     random.seed(cfg.seed)
     torch.manual_seed(cfg.seed)
+    if target.type == "cuda":
+        torch.backends.cudnn.benchmark = True
+        torch.cuda.manual_seed_all(cfg.seed)
     training = training_loader(cfg, target)
     validation = validation_loaders(cfg)
     checkpoint = Path(resume) if resume else None

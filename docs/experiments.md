@@ -123,7 +123,7 @@ Use a dataset outside `validation_dirs` for held-out reporting when the listed d
 | `learning_rate`, `adam_eps` | Adam parameters. The supplied 4× recipes use 1e-8 for epsilon, while 2× and 8× use 1e-4. |
 | `lr_milestones`, `lr_gamma` | Multiply the learning rate at the listed epochs. An empty list keeps it constant. |
 | `pixel_weight`, `content_weight`, `adversarial_weight` | Generator objective coefficients. VGG19 features end at conv5_4 before ReLU. |
-| `ema_decay` | Exponential moving average decay. Set to null to disable EMA. Validation uses the live generator. |
+| `ema_decay` | Exponential moving average decay. Set to null to disable EMA. Validation and exported generators use the EMA when enabled. |
 | `amp`, `compile` | CUDA mixed precision and optional PyTorch compilation. Compilation defaults to off. |
 | `seed`, `log_interval` | Random seed and batch logging interval. |
 
