@@ -4,7 +4,8 @@ Train SRResNet, fine-tune SRGAN and upscale RGB images at 2×, 4× or 8× in PyT
 The 4× models follow the SRResNet-MSE and SRGAN-VGG54 objectives from [Ledig et al.][paper].
 The recipes use RGB images in [0, 1], a smaller ImageNet snapshot and epoch-based training. The 2× and 8× models extend the same approach.
 
-[Pretrained models][release] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md) · [Use as a template](CONTRIBUTING.md#start-a-project-from-this-template)
+[Pretrained models][release] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
+· [Code organization](CONTRIBUTING.md#code-organization)
 
 ## Quick start
 

@@ -30,27 +30,19 @@ The opt-in `tests/test_release.py` suite needs the release weights and benchmark
 `SRGAN_RELEASE_TESTS=1` only on a machine provisioned for full-image inference and run it serially.
 Optional Git hooks are available through `pre-commit install`.
 
-## Start a project from this template
-
-Choose **Use this template** on GitHub, create a repository, then clone it. Keep the CLI as a thin adapter
-to the same Python API used by notebooks and tests. Start with a single working recipe and model.
-
-1. Rename the Python package and update imports, the distribution name, the training extra, the console
-   entry point, package discovery, project URLs and CI commands. Regenerate `uv.lock` with the pinned uv.
-2. Replace the architecture, objectives and recipe validation together. Add only the losses and metrics that
-   the new task uses. Check output shape, range, gradients and overfitting on one tiny example.
-3. Put independent YAML recipes in the package's `configs/` directory. Pin dataset revisions and splits.
-   Specify preprocessing, units, expected pair counts, validation and the metric selecting the best weights.
-4. Update model constructors, CLI defaults, the download URL and the checksum manifest.
-   Ship the new project's own weights and measurements. Adapt the scale matrix and installed-wheel checks
-   to the published models. Replace the example images, benchmark table, citation and experiment guide.
-5. Verify a clean install outside the checkout. Exercise CLI prediction, training, interruption, resume
-   and evaluation with synthetic fixtures, then compare the released generators against recorded scores.
-
-Use the existing modules for shared behavior. Extract a new abstraction when multiple implementations
-need it. Keep a model's assumptions next to its recipes, network and tests.
-
 ## Code organization
+
+The [CLI](srgan/cli.py) parses arguments and calls the same Python API used by library callers.
+Follow a training run through these modules to see where each decision belongs.
+
+1. [`train()`](srgan/engine/trainer.py) loads a [validated configuration](srgan/config.py), prepares the
+   datasets and creates a `Trainer`. Keep model and dataset choices in the [YAML recipes](srgan/configs/).
+2. `Trainer.train_batch()` coordinates generator and discriminator updates. Keep network layers in
+   [networks.py](srgan/models/networks.py) and feature extraction in [content_loss.py](srgan/losses/content_loss.py).
+3. Training validation and standalone evaluation share [`evaluate_batches()`](srgan/engine/evaluator.py).
+   Change metric calculations in [quality.py](srgan/metrics/quality.py) so both paths report consistent scores.
+4. [checkpoint.py](srgan/utils/checkpoint.py) handles model weights and resumable training state.
+   The [engine tests](tests/test_engine.py) compare resumed training with an uninterrupted run.
 
 | Module | Responsibility |
 | --- | --- |
