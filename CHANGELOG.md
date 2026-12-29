@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pin PyTorch 2.16.0 and TorchVision 0.29.2. Use the same dependency lock for local development and CI.
 - Recover CSV history and best generators from v4 checkpoints after a failed write. Preserve original run metadata and record each launch.
 
 - Use all 4,891 ImageNet originals for training. Run SRResNet for 3,279 epochs and SRGAN for two 328-epoch phases.

@@ -1,16 +1,23 @@
 # Development
 
-Use **Python 3.13** and [pip 25.1 or newer](https://pip.pypa.io/en/stable/user_guide/#dependency-groups) in an isolated environment.
-Install the training extra and the `dev` dependency group from [pyproject.toml](pyproject.toml).
+Use **Python 3.13** and pip 25.1 or newer to bootstrap the version of uv declared in
+[pyproject.toml](pyproject.toml). Run the following commands from the checkout root.
+The project environment lives in `.venv/`. The lockfile covers Python 3.12 and 3.13.
 
 ```shell
-python -m pip install --group dev -e ".[train]"
-ruff check .
-ruff format --check .
-mypy srgan
-python -m pytest -q
-python -m build
+python -m pip install --group uv
+uv sync --locked --python 3.13 --extra train --extra cpu
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync mypy srgan
+uv run --no-sync python -m pytest -q
+uv run --no-sync python -m build
 ```
+
+For CUDA 13.2, use `--extra cu132` in place of `--extra cpu`. These mutually exclusive choices
+select the PyTorch index in uv. Keep `--no-sync` on subsequent commands to reuse the selected environment.
+For other CUDA builds, use the matching official wheel index with pip. Keep torch and torchvision versions
+together in `pyproject.toml` and regenerate `uv.lock` with `uv lock` when updating dependencies.
 
 CI installs only the tool groups required by each job. The `dev` group includes those same groups plus pre-commit and pytest-cov.
 Ruff, mypy and the package build run in separate Ubuntu jobs on Python 3.13. In parallel, pytest runs

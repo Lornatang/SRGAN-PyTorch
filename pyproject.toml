@@ -13,8 +13,8 @@ dependencies = [
     "numpy",
     "opencv-python",
     "PyYAML",
-    "torch",
-    "torchvision",
+    "torch==2.16.0",
+    "torchvision==0.29.2",
 ]
 
 [project.urls]
@@ -27,7 +27,32 @@ srgan = "srgan.cli:main"
 
 [project.optional-dependencies]
 data = ["datasets>=3", "huggingface_hub", "pyarrow"]
-train = ["datasets>=3", "huggingface_hub", "pyarrow", "tensorboard", "lpips==0.1.4"]
+train = ["srgan-pytorch[data]", "tensorboard", "lpips==0.1.4"]
+cpu = ["torch", "torchvision"]
+cu132 = ["torch", "torchvision"]
+
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cu132" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cpu", extra = "cpu" },
+]
+torchvision = [
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cpu", extra = "cpu" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
 
 [dependency-groups]
 build = ["build==1.6.1"]
