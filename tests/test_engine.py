@@ -112,7 +112,7 @@ def test_trainer_counts_only_successful_updates(sample_config, monkeypatch):
     monkeypatch.setattr(trainer.scaler, "step", lambda *args: None)
     trainer.train_batch(torch.randn(1, 3, 48, 48), torch.zeros(1, 3, 96, 96))
     assert trainer.progress.step == 1 and trainer.progress.generator_updates == 0
-    assert not trainer.stepped and trainer.ema.n_averaged == 0
+    assert not trainer.updated_optimizers and trainer.ema.n_averaged == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA fused Adam")
@@ -125,8 +125,8 @@ def test_trainer_skips_fused_adam_and_ema_on_overflow(sample_config):
     trainer = Trainer(sample_config, torch.device("cuda"))
     parameter = next(trainer.generator.parameters())
     for factor in (float("inf"), 1.0, float("inf")):
-        trainer._step_optimizer(parameter.sum() * factor, trainer.g_optimizer)
-        trainer._finish_batch()
+        trainer._optimize(parameter.sum() * factor, trainer.generator_optimizer)
+        trainer._update_training_state()
     assert trainer.progress.step == 3
     assert trainer.progress.generator_updates == trainer.ema.n_averaged.item() == 1
 
@@ -262,7 +262,7 @@ def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
     cfg = make_srgan_config(sample_config)
     trainer = Trainer(cfg, CPU, features=nn.AvgPool2d(2), metadata={"sha256": "abc"})
     with ThreadPoolExecutor(max_workers=1) as executor:
-        trainer._save_epoch(tmp_path, {"mean": {"psnr": 25, "ssim": 0.8}, "datasets": {}}, executor).result()
+        trainer._save_epoch_checkpoint(tmp_path, {"mean": {"psnr": 25, "ssim": 0.8}, "datasets": {}}, executor).result()
     for features, digest in [(nn.Identity(), "abc"), (nn.AvgPool2d(2), "different")]:
         with pytest.raises(ValueError, match="configuration"):
             Trainer(cfg, CPU, Path(tmp_path, "last.pt"), features, metadata={"sha256": digest})
@@ -282,8 +282,8 @@ def test_checkpoint_selection_tracks_lpips_and_psnr_independently(sample_config,
     with ThreadPoolExecutor(max_workers=1) as executor:
         for i, (psnr, distance) in enumerate([(25, 0.3), (27, 0.4), (23, 0.2)]):
             with torch.no_grad():
-                trainer.exported.output.bias.fill_(i)
-            trainer._save_epoch(tmp_path, {"mean": {"psnr": psnr, "ssim": 0.8, "lpips": distance}, "datasets": {}}, executor).result()
+                trainer.eval_generator.output.bias.fill_(i)
+            trainer._save_epoch_checkpoint(tmp_path, {"mean": {"psnr": psnr, "ssim": 0.8, "lpips": distance}, "datasets": {}}, executor).result()
     for name, value in (("best", 2), ("best_psnr", 1), ("best_lpips", 2)):
         assert load_weights(Path(tmp_path, f"{name}.pt")).output.bias.eq(value).all()
 

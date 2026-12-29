@@ -62,7 +62,7 @@ def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
     path = Path(tmp_path, "last.pt")
     executor = Mock()
     metrics = {"mean": {"psnr": 31.0, "ssim": 0.8}, "datasets": {}}
-    future = trainer._save_epoch(tmp_path, metrics, executor)
+    future = trainer._save_epoch_checkpoint(tmp_path, metrics, executor)
     assert future is executor.submit.return_value and not path.exists()
 
     sample = random.random(), torch.rand(2)
@@ -74,7 +74,7 @@ def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
     restored = Trainer(sample_config, torch.device("cpu"), resume=path)
     weight = restored.generator.output.weight
     torch.testing.assert_close(weight, weights)
-    assert restored.g_optimizer.state[weight]["step"] == 1
+    assert restored.generator_optimizer.state[weight]["step"] == 1
     assert restored.progress.step == restored.progress.epoch == len(restored.records.rows) == 1
     assert restored.progress.best_psnr == restored.records.rows[0]["psnr"] == 31.0
     assert random.random() == sample[0]

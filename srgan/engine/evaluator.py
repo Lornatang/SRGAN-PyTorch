@@ -37,7 +37,7 @@ def evaluate_batches(
     config: Config,
     device: torch.device,
     output: Path | None = None,
-    perceptual: nn.Module | None = None,
+    lpips_model: nn.Module | None = None,
     distributed: bool = False,
 ) -> EvaluationResult:
     """Measure image quality for a generator in evaluation mode.
@@ -51,7 +51,7 @@ def evaluate_batches(
         config (Config): Recipe specifying the border crop and luminance policy.
         device (torch.device): Device for the image batches and score accumulators.
         output (Path | None, optional): Parent directory for per-dataset predictions.
-        perceptual (nn.Module | None, optional): LPIPS model accepting full RGB images
+        lpips_model (nn.Module | None, optional): LPIPS model accepting full RGB images
             scaled to [-1, 1]. Omit to compute only PSNR and SSIM.
         distributed (bool, optional): Sum each benchmark's scores and counts across disjoint rank partitions.
 
@@ -62,7 +62,7 @@ def evaluate_batches(
         ValueError: If a loader is empty, a score is non-finite or a pair is invalid.
     """
     model.eval()
-    metrics = ["psnr", "ssim"] + (["lpips"] if perceptual is not None else [])
+    metrics = ["psnr", "ssim"] + (["lpips"] if lpips_model is not None else [])
     datasets = {}
     for name, loader in loaders.items():
         totals = torch.zeros(len(metrics) + 1, device=device, dtype=torch.float64)
@@ -74,9 +74,9 @@ def evaluate_batches(
                 lr = lr.contiguous(memory_format=torch.channels_last)
             sr = model(lr).clamp(0, 1)
             scores = list(compute_psnr_ssim(sr, gt, config.model.scale, config.evaluation.y_only))
-            if perceptual is not None:
+            if lpips_model is not None:
                 # LPIPS needs the full RGB image, independent of the luminance metric protocol.
-                scores.append(perceptual(sr * 2 - 1, gt * 2 - 1).flatten())
+                scores.append(lpips_model(sr * 2 - 1, gt * 2 - 1).flatten())
             totals[:-1] += torch.stack(scores).sum(dim=1, dtype=torch.float64)
             count += len(sr)
             if output:
@@ -124,17 +124,17 @@ def evaluate(
         ValueError: If the generator scale differs from the recipe or a benchmark
             fails validation.
     """
-    cfg = load_config(config)
+    recipe = load_config(config)
     if datasets is not None:
-        sources = {src.name: src for src in cfg.evaluation.benchmarks}
-        sources.update({src.dataset: src for src in cfg.evaluation.benchmarks})
+        sources = {src.name: src for src in recipe.evaluation.benchmarks}
+        sources.update({src.dataset: src for src in recipe.evaluation.benchmarks})
         selected = tuple(sources.get(name) or BenchmarkSource(name) for name in datasets)
-        cfg = replace(cfg, evaluation=replace(cfg.evaluation, benchmarks=selected))
+        recipe = replace(recipe, evaluation=replace(recipe.evaluation, benchmarks=selected))
     target = resolve_device(device)
-    model = load_weights(Path(weights) if weights else Path(PRETRAINED_DIR, f"{cfg.name}.pt"))
-    if model.architecture["scale"] != cfg.model.scale:
+    model = load_weights(Path(weights) if weights else Path(PRETRAINED_DIR, f"{recipe.name}.pt"))
+    if model.architecture["scale"] != recipe.model.scale:
         raise ValueError("Generator and evaluation scale differ")
     if target.type == "cuda":
         model = model.to(memory_format=torch.channels_last)
-    loaders = {src.name: DataLoader(BenchmarkDataset(src, cfg.model.scale), batch_size=1) for src in cfg.evaluation.benchmarks}
-    return evaluate_batches(model.to(target), loaders, cfg, target, Path(output) if output else None, load_lpips_model(target) if lpips else None)
+    loaders = {src.name: DataLoader(BenchmarkDataset(src, recipe.model.scale), batch_size=1) for src in recipe.evaluation.benchmarks}
+    return evaluate_batches(model.to(target), loaders, recipe, target, Path(output) if output else None, load_lpips_model(target) if lpips else None)

@@ -24,7 +24,7 @@ from conftest import encode_image, make_image_pair, write_shard
 from srgan.config import BenchmarkSource
 from srgan.data.dataset import BenchmarkDataset, TrainingDataset, build_training_data
 from srgan.metrics.quality import compute_psnr_ssim
-from srgan.utils.image import bgr_to_tensor, crop_patch, downsample_image, tensor_to_bgr
+from srgan.utils.image import bgr_to_tensor, bicubic_downsample, random_crop, tensor_to_bgr
 
 
 def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
@@ -228,20 +228,20 @@ def test_training_data_batches_uint8_crops_before_downsampling(sample_config, sc
     assert batch["gt"].shape == (2, 3, 96, 96)
     assert batch["gt"].dtype == torch.uint8 and "lr" not in batch
     gt = batch["gt"].float().div_(255)
-    lr = downsample_image(gt, scale)
+    lr = bicubic_downsample(gt, scale)
     assert lr.shape == (2, 3, 96 // scale, 96 // scale)
-    torch.testing.assert_close(lr, torch.stack([downsample_image(image, scale) for image in gt]))
+    torch.testing.assert_close(lr, torch.stack([bicubic_downsample(image, scale) for image in gt]))
 
 
 def test_training_crop_preserves_original_orientation():
     """Use a full-size asymmetric crop to detect an unrequested flip or turn."""
     image = np.arange(96 * 96 * 3, dtype=np.uint8).reshape(96, 96, 3)
-    np.testing.assert_array_equal(crop_patch(image, 96, rng=random.Random(0)), image)
+    np.testing.assert_array_equal(random_crop(image, 96, rng=random.Random(0)), image)
 
 
 def test_image_conversion_preserves_padded_pixels_and_rounds_rgb():
     """Check edge padding, channel order and rounding to 8-bit pixels."""
-    patch = crop_patch(np.full((1, 19, 3), [0, 127, 255], np.uint8), 64, rng=random.Random(0))
+    patch = random_crop(np.full((1, 19, 3), [0, 127, 255], np.uint8), 64, rng=random.Random(0))
     assert patch.dtype == np.uint8
     rgb = torch.tensor([1.0, 127 / 255, 0.0]).view(3, 1, 1)
     torch.testing.assert_close(bgr_to_tensor(patch), rgb.expand(3, 64, 64))
@@ -287,7 +287,7 @@ def test_downsampling_clamps_bicubic_overshoot(scale):
     """
     image = torch.zeros(3, 96, 96)
     image[:, :, 48:] = 1.0
-    lr = downsample_image(image, scale)
+    lr = bicubic_downsample(image, scale)
     assert lr.min() == 0 and lr.max() == 1
 
 
@@ -299,7 +299,7 @@ def test_downsampling_preserves_linear_interiors(scale):
         scale (int): Scale factor for the low-resolution ramp.
     """
     ramp = torch.linspace(0, 1, 96).view(1, 1, 96).expand(3, 96, 96)
-    result = downsample_image(ramp, scale)
+    result = bicubic_downsample(ramp, scale)
     expected = (torch.arange(96 // scale) * scale + (scale - 1) / 2) / 95
     torch.testing.assert_close(result[0, 5, 2:-2], expected[2:-2])
 

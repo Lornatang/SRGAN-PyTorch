@@ -83,7 +83,7 @@ class TrainingProgress:
         return improved
 
 
-def _save_payload(path: Path, payload: dict) -> None:
+def _save_atomic(path: Path, payload: dict) -> None:
     """Publish a complete file only after serialization succeeds.
 
     Args:
@@ -106,7 +106,7 @@ class TrainingRecords:
     rows: list[dict] = field(default_factory=list)
     best: dict[str, dict] = field(default_factory=dict)
 
-    def publish(self, run: Path, selection: str, improved: list[str] | None = None) -> None:
+    def save_artifacts(self, run: Path, selection: str, improved: list[str] | None = None) -> None:
         """Publish derived files after committing last.pt, or rebuild them on resume.
 
         Args:
@@ -116,7 +116,7 @@ class TrainingRecords:
         """
         for metric in self.best if improved is None else improved:
             weights = Path(run, f"best_{metric}.pt")
-            _save_payload(weights, self.best[metric])
+            _save_atomic(weights, self.best[metric])
             if selection == metric:
                 with stage_output_file(Path(run, "best.pt")) as temporary:
                     copyfile(weights, temporary)
@@ -154,7 +154,7 @@ def save_weights(path: Path, model: Generator | Discriminator) -> None:
         path (Path): Destination for the portable model.
         model (Generator | Discriminator): Unwrapped generator or discriminator.
     """
-    _save_payload(path, _build_weights_payload(model, model.state_dict()))
+    _save_atomic(path, _build_weights_payload(model, model.state_dict()))
 
 
 def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminator:
@@ -180,7 +180,7 @@ def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminat
     return model.eval()
 
 
-def _copy_to_cpu(value: Any) -> Any:
+def _snapshot_to_cpu(value: Any) -> Any:
     """Detach a checkpoint tree from live parameters and optimizer buffers.
 
     Args:
@@ -194,14 +194,14 @@ def _copy_to_cpu(value: Any) -> Any:
     if isinstance(value, dict):
         result = copy(value)
         for key, item in value.items():
-            result[key] = _copy_to_cpu(item)
+            result[key] = _snapshot_to_cpu(item)
         return result
     if isinstance(value, (list, tuple)):
-        return type(value)(_copy_to_cpu(item) for item in value)
+        return type(value)(_snapshot_to_cpu(item) for item in value)
     return value
 
 
-def _commit_epoch(path: Path, payload: dict, improved: list[str], report: Callable[[dict], None] | None) -> None:
+def _write_checkpoint(path: Path, payload: dict, improved: list[str], report: Callable[[dict], None] | None) -> None:
     """Write the recovery point before updating any derived files.
 
     Args:
@@ -210,9 +210,9 @@ def _commit_epoch(path: Path, payload: dict, improved: list[str], report: Callab
         improved: Metrics whose best weights changed in this epoch.
         report: Log the committed row on the writer thread.
     """
-    _save_payload(path, payload)
+    _save_atomic(path, payload)
     records = TrainingRecords(payload["rows"], payload["best"])
-    records.publish(path.parent, payload["settings"]["evaluation"]["selection_metric"], improved)
+    records.save_artifacts(path.parent, payload["settings"]["evaluation"]["selection_metric"], improved)
     if report is not None:
         report(records.rows[-1])
 
@@ -258,7 +258,7 @@ def save_checkpoint(
         "states": {name: component.state_dict() for name, component in components.items()},
         "rank_rng": streams,
     }
-    snapshot = _copy_to_cpu(payload)
+    snapshot = _snapshot_to_cpu(payload)
     if cuda:
         # Wait once for all nonblocking copies before the writer reads host memory.
         torch.cuda.current_stream().synchronize()
@@ -272,7 +272,7 @@ def save_checkpoint(
     # Rows and CPU tensors are immutable after capture. Only the containers need copying.
     snapshot["rows"] = records.rows.copy()
     snapshot["best"] = records.best.copy()
-    return executor.submit(_commit_epoch, path, snapshot, improved, report)
+    return executor.submit(_write_checkpoint, path, snapshot, improved, report)
 
 
 def load_checkpoint(path: Path, components: dict, settings: dict) -> tuple[TrainingProgress, TrainingRecords]:

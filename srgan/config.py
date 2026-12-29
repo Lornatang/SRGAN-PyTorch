@@ -212,42 +212,47 @@ class Config:
             ValueError: If a setting is invalid, the scale does not divide the patch size,
                 or the loss weights are incompatible with the selected training stage.
         """
-        m, d, t, opt, loss, ev = self.model, self.data, self.train, self.optimizer, self.loss, self.evaluation
-        if m.stage not in ("srresnet", "srgan"):
+        model, data, training = self.model, self.data, self.train
+        optimizer, loss, evaluation = self.optimizer, self.loss, self.evaluation
+        if model.stage not in ("srresnet", "srgan"):
             raise ValueError("model.stage must be srresnet or srgan")
-        if m.initial_weights is not None and (not isinstance(m.initial_weights, str) or not m.initial_weights.strip()):
+        if model.initial_weights is not None and (not isinstance(model.initial_weights, str) or not model.initial_weights.strip()):
             raise ValueError("Invalid initial_weights")
         for obj, fields in (
-            (m, ("scale", "channels", "blocks")),
-            (d, ("patch_size", "batch_size", "workers", "prefetch_factor", "validation_batch_size")),
-            (t, ("epochs", "seed", "log_interval")),
+            (model, ("scale", "channels", "blocks")),
+            (data, ("patch_size", "batch_size", "workers", "prefetch_factor", "validation_batch_size")),
+            (training, ("epochs", "seed", "log_interval")),
         ):
             for name in fields:
                 value = getattr(obj, name)
                 minimum = 0 if name in ("workers", "seed") else 1
                 if type(value) is not int or value < minimum:
                     raise ValueError(f"{name} must be an integer >= {minimum}")
-        if m.scale not in (2, 4, 8) or d.patch_size % m.scale:
+        if model.scale not in (2, 4, 8) or data.patch_size % model.scale:
             raise ValueError("scale must be 2, 4 or 8 and divide patch_size")
-        if not isinstance(d.train, DatasetSource) or not ev.benchmarks or not all(isinstance(src, BenchmarkSource) for src in ev.benchmarks):
+        if (
+            not isinstance(data.train, DatasetSource)
+            or not evaluation.benchmarks
+            or not all(isinstance(src, BenchmarkSource) for src in evaluation.benchmarks)
+        ):
             raise ValueError("Provide a training source and at least one benchmark")
-        if len({src.name.casefold() for src in ev.benchmarks}) != len(ev.benchmarks):
+        if len({src.name.casefold() for src in evaluation.benchmarks}) != len(evaluation.benchmarks):
             raise ValueError("Benchmarks must have unique names")
-        for name, value in {**asdict(loss), "lr": opt.lr, "eps": opt.eps, "gamma": opt.gamma}.items():
+        for name, value in {**asdict(loss), "lr": optimizer.lr, "eps": optimizer.eps, "gamma": optimizer.gamma}.items():
             if type(value) not in (int, float) or not isfinite(value) or value < 0 or (value == 0 and name in ("lr", "eps", "gamma")):
                 raise ValueError(f"Invalid {name}")
-        if m.stage == "srresnet" and (not loss.pixel or loss.content or loss.adversarial):
+        if model.stage == "srresnet" and (not loss.pixel or loss.content or loss.adversarial):
             raise ValueError("SRResNet requires only a positive pixel loss")
-        if m.stage == "srgan" and (loss.pixel or not loss.content or not loss.adversarial):
+        if model.stage == "srgan" and (loss.pixel or not loss.content or not loss.adversarial):
             raise ValueError("SRGAN requires VGG and adversarial losses only")
-        if t.ema_decay is not None and (type(t.ema_decay) not in (int, float) or not 0 <= t.ema_decay < 1):
+        if training.ema_decay is not None and (type(training.ema_decay) not in (int, float) or not 0 <= training.ema_decay < 1):
             raise ValueError("ema_decay must be in [0, 1) or null")
-        if any(type(step) is not int or step < 1 for step in opt.milestones):
+        if any(type(step) is not int or step < 1 for step in optimizer.milestones):
             raise ValueError("milestones must contain positive epoch numbers")
-        for name, value in (("ema_buffers", t.ema_buffers), ("y_only", ev.y_only)):
+        for name, value in (("ema_buffers", training.ema_buffers), ("y_only", evaluation.y_only)):
             if type(value) is not bool:
                 raise ValueError(f"{name} must be true or false")
-        if ev.selection_metric not in ("psnr", "lpips"):
+        if evaluation.selection_metric not in ("psnr", "lpips"):
             raise ValueError("selection_metric must be psnr or lpips")
 
     @property

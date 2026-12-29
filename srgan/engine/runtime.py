@@ -56,7 +56,7 @@ def resolve_device(name: str) -> torch.device:
 
 
 @contextmanager
-def use_training_device(name: str) -> Iterator[torch.device]:
+def training_context(name: str) -> Iterator[torch.device]:
     """Select a local device and own only process groups started here.
 
     Args:
@@ -132,7 +132,7 @@ def save_run_metadata(run: Path, config: Config, device: torch.device, metadata:
         handle.write(json.dumps(event) + "\n")
 
 
-def epoch_row(progress: TrainingProgress, evaluation: EvaluationResult) -> dict:
+def build_epoch_record(progress: TrainingProgress, evaluation: EvaluationResult) -> dict:
     """Flatten progress and per-dataset results into one checkpoint and CSV row.
 
     Args:

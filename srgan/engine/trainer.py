@@ -38,10 +38,10 @@ from srgan.losses.content_loss import ContentLoss
 from srgan.metrics.quality import EvaluationResult, load_lpips_model
 from srgan.models.networks import Discriminator, Generator
 from srgan.utils.checkpoint import TrainingProgress, TrainingRecords, load_checkpoint, load_weights, save_checkpoint, save_weights
-from srgan.utils.image import downsample_image
+from srgan.utils.image import bicubic_downsample
 
 from .evaluator import evaluate_batches
-from .runtime import epoch_row, log_epoch_metrics, save_run_metadata, use_training_device
+from .runtime import build_epoch_record, log_epoch_metrics, save_run_metadata, training_context
 
 
 def _build_generator(model: ModelConfig, resume: Path | None) -> Generator:
@@ -73,9 +73,9 @@ class Trainer:
         config (Config): Validated recipe for this run.
         device (torch.device): Device holding the networks and input batches.
         generator (Generator): Live network updated by the generator optimizer.
-        exported (Generator): Averaged or live generator used for validation and export.
+        eval_generator (Generator): Averaged or live generator used for validation and export.
         discriminator (Discriminator | None): Classifier used by the adversarial loss.
-        content (ContentLoss | None): Frozen extractor and feature loss, when enabled.
+        content_loss (ContentLoss | None): Frozen extractor and feature loss, when enabled.
         ema (AveragedModel | None): Smoothed generator used for validation and export.
         progress (TrainingProgress): Batch counts, accepted updates and validation history.
     """
@@ -100,42 +100,42 @@ class Trainer:
         self.config = config
         self.device = device
         self.world_size = dist.get_world_size() if dist.is_initialized() else 1
-        self.primary = self.world_size == 1 or dist.get_rank() == 0
+        self.is_main_process = self.world_size == 1 or dist.get_rank() == 0
         model, training = config.model, config.train
-        self.cuda = device.type == "cuda"
-        self.compiled = self.cuda and torch.cuda.get_device_capability(device)[0] >= 7 and find_spec("triton") is not None
-        self.scaler = torch.amp.GradScaler("cuda", init_scale=256, enabled=self.cuda)
-        self.stepped: set[Optimizer] = set()
+        self.use_cuda = device.type == "cuda"
+        self.use_compile = self.use_cuda and torch.cuda.get_device_capability(device)[0] >= 7 and find_spec("triton") is not None
+        self.scaler = torch.amp.GradScaler("cuda", init_scale=256, enabled=self.use_cuda)
+        self.updated_optimizers: set[Optimizer] = set()
         self.components: dict[str, nn.Module | Optimizer | MultiStepLR | torch.amp.GradScaler] = {"scaler": self.scaler}
         self.schedulers: list[MultiStepLR] = []
         self.generator = _build_generator(model, resume)
-        self.g_optimizer, self.g_forward = self._register_model("generator", self.generator)
+        self.generator_optimizer, self.generator_forward = self._prepare_model("generator", self.generator)
         self.ema = None
         if training.ema_decay is not None:
             self.ema = AveragedModel(self.generator, multi_avg_fn=get_ema_multi_avg_fn(training.ema_decay), use_buffers=training.ema_buffers)
             self.components["ema"] = self.ema
-        self.exported = self.generator if self.ema is None else cast(Generator, self.ema.module)
+        self.eval_generator = self.generator if self.ema is None else cast(Generator, self.ema.module)
         self.discriminator = None
-        self.d_optimizer: Adam | None = None
-        self.d_forward: nn.Module | None = None
+        self.discriminator_optimizer: Adam | None = None
+        self.discriminator_forward: nn.Module | None = None
         self.settings = {**config.build_resume_settings(), "dataset": metadata, "world_size": self.world_size, "device_type": device.type}
-        self.content = None
+        self.content_loss = None
         if model.stage == "srgan":
             self.discriminator = Discriminator(model.channels)
-            self.d_optimizer, self.d_forward = self._register_model("discriminator", self.discriminator)
-            self.content = ContentLoss(features).to(device)
-            self.settings["features"] = self.content.identity
-            if self.cuda:
-                self.content.features.to(memory_format=torch.channels_last)
-            if self.compiled:
-                self.content.compile()
-        self.perceptual = load_lpips_model(device) if config.evaluation.selection_metric == "lpips" else None
+            self.discriminator_optimizer, self.discriminator_forward = self._prepare_model("discriminator", self.discriminator)
+            self.content_loss = ContentLoss(features).to(device)
+            self.settings["features"] = self.content_loss.identity
+            if self.use_cuda:
+                self.content_loss.features.to(memory_format=torch.channels_last)
+            if self.use_compile:
+                self.content_loss.compile()
+        self.lpips_model = load_lpips_model(device) if config.evaluation.selection_metric == "lpips" else None
         if resume:
             self.progress, self.records = load_checkpoint(resume, self.components, self.settings)
         else:
             self.progress, self.records = TrainingProgress(), TrainingRecords()
 
-    def _register_model(self, name: str, model: Generator | Discriminator) -> tuple[Adam, nn.Module]:
+    def _prepare_model(self, name: str, model: Generator | Discriminator) -> tuple[Adam, nn.Module]:
         """Prepare a trainable network and register its checkpoint state.
 
         Args:
@@ -145,25 +145,25 @@ class Trainer:
         Returns:
             tuple[Adam, nn.Module]: Optimizer and the training-only forward module.
         """
-        opt = self.config.optimizer
+        settings = self.config.optimizer
         model.to(self.device)
-        if self.cuda:
+        if self.use_cuda:
             model.to(memory_format=torch.channels_last)
         # Validation, EMA and portable weights always use the unwrapped model.
-        forward = cast(nn.Module, torch.compile(model)) if self.compiled else model
+        forward = cast(nn.Module, torch.compile(model)) if self.use_compile else model
         if self.world_size > 1:
-            devices = [torch.cuda.current_device()] if self.cuda else None
+            devices = [torch.cuda.current_device()] if self.use_cuda else None
             forward = DistributedDataParallel(forward, device_ids=devices, gradient_as_bucket_view=True)
-        optimizer = Adam(model.parameters(), lr=opt.lr, eps=opt.eps, fused=self.cuda)
+        optimizer = Adam(model.parameters(), lr=settings.lr, eps=settings.eps, fused=self.use_cuda)
         self.components[name] = model
         self.components[f"{name}_optimizer"] = optimizer
-        if opt.milestones:
-            scheduler = MultiStepLR(optimizer, list(opt.milestones), gamma=opt.gamma)
+        if settings.milestones:
+            scheduler = MultiStepLR(optimizer, list(settings.milestones), gamma=settings.gamma)
             self.schedulers.append(scheduler)
             self.components[f"{name}_scheduler"] = scheduler
         return optimizer, forward
 
-    def _step_optimizer(self, loss: torch.Tensor, optimizer: Adam) -> None:
+    def _optimize(self, loss: torch.Tensor, optimizer: Adam) -> None:
         """Clear gradients, backpropagate one objective and request an optimizer step.
 
         Args:
@@ -174,7 +174,7 @@ class Trainer:
         self.scaler.scale(loss).backward()
         self.scaler.step(optimizer)
 
-    def _finish_batch(self) -> None:
+    def _update_training_state(self) -> None:
         """Advance the scaler and count only the Adam updates that took effect.
 
         Fused Adam can run its step hook even when AMP rejects a gradient.
@@ -182,20 +182,22 @@ class Trainer:
         """
         self.scaler.update()
         self.progress.step += 1
-        optimizers = [opt for opt in (self.g_optimizer, self.d_optimizer) if opt is not None and opt.state]
+        optimizers = [
+            optimizer for optimizer in (self.generator_optimizer, self.discriminator_optimizer) if optimizer is not None and optimizer.state
+        ]
         if not optimizers:
             return
-        counts = torch.stack([next(iter(opt.state.values()))["step"] for opt in optimizers]).tolist()
+        counts = torch.stack([next(iter(optimizer.state.values()))["step"] for optimizer in optimizers]).tolist()
         for optimizer, count in zip(optimizers, counts, strict=True):
-            if optimizer is self.g_optimizer and count > self.progress.generator_updates:
+            if optimizer is self.generator_optimizer and count > self.progress.generator_updates:
                 self.progress.generator_updates = int(count)
                 if self.ema is not None:
                     self.ema.update_parameters(self.generator)
-            elif optimizer is self.d_optimizer and count > self.progress.discriminator_updates:
+            elif optimizer is self.discriminator_optimizer and count > self.progress.discriminator_updates:
                 self.progress.discriminator_updates = int(count)
             else:
                 continue
-            self.stepped.add(optimizer)
+            self.updated_optimizers.add(optimizer)
 
     def train_batch(self, lr: torch.Tensor, gt: torch.Tensor) -> dict[str, torch.Tensor]:
         """Optimize the active losses and update the gradient scaler once per batch.
@@ -210,13 +212,13 @@ class Trainer:
         Returns:
             dict[str, torch.Tensor]: Detached scalar losses for the active objectives and networks.
         """
-        if self.cuda:
+        if self.use_cuda:
             lr = lr.contiguous(memory_format=torch.channels_last)
             gt = gt.contiguous(memory_format=torch.channels_last)
         sr, losses = self._train_generator(lr, gt)
         if self.discriminator is not None:
             losses["discriminator"] = self._train_discriminator(gt, sr.detach())
-        self._finish_batch()
+        self._update_training_state()
         return {name: value.detach() for name, value in losses.items()}
 
     def _train_generator(self, lr: torch.Tensor, gt: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
@@ -232,21 +234,21 @@ class Trainer:
         weights = self.config.loss
         discriminator = self.discriminator
         losses: dict[str, torch.Tensor] = {}
-        with torch.autocast(self.device.type, enabled=self.cuda):
-            sr = self.g_forward(lr)
+        with torch.autocast(self.device.type, enabled=self.use_cuda):
+            sr = self.generator_forward(lr)
             if discriminator is None:
                 losses["pixel"] = weights.pixel * F.mse_loss(sr, gt)
                 losses["generator"] = losses["pixel"]
             else:
-                assert self.content is not None
+                assert self.content_loss is not None
                 sr = sr.clamp(0, 1)
-                losses["content"] = weights.content * self.content(sr, gt)
+                losses["content"] = weights.content * self.content_loss(sr, gt)
                 # Freeze both parameters and BatchNorm statistics for the generator update.
                 discriminator.eval().requires_grad_(False)
                 logits = discriminator(sr)
                 losses["adversarial"] = weights.adversarial * F.binary_cross_entropy_with_logits(logits, torch.ones_like(logits))
                 losses["generator"] = losses["content"] + losses["adversarial"]
-        self._step_optimizer(losses["generator"], self.g_optimizer)
+        self._optimize(losses["generator"], self.generator_optimizer)
         return sr, losses
 
     def _train_discriminator(self, gt: torch.Tensor, fake: torch.Tensor) -> torch.Tensor:
@@ -259,17 +261,17 @@ class Trainer:
         Returns:
             Sum of real and fake classification losses.
         """
-        assert self.discriminator is not None and self.d_optimizer is not None and self.d_forward is not None
+        assert self.discriminator is not None and self.discriminator_optimizer is not None and self.discriminator_forward is not None
         self.discriminator.train().requires_grad_(True)
-        with torch.autocast(self.device.type, enabled=self.cuda):
-            real_logits, fake_logits = self.d_forward(gt, fake).chunk(2)
+        with torch.autocast(self.device.type, enabled=self.use_cuda):
+            real_logits, fake_logits = self.discriminator_forward(gt, fake).chunk(2)
             real_loss = F.binary_cross_entropy_with_logits(real_logits, torch.ones_like(real_logits))
             fake_loss = F.binary_cross_entropy_with_logits(fake_logits, torch.zeros_like(fake_logits))
             loss = real_loss + fake_loss
-        self._step_optimizer(loss, self.d_optimizer)
+        self._optimize(loss, self.discriminator_optimizer)
         return loss
 
-    def _save_epoch(
+    def _save_epoch_checkpoint(
         self, run: Path, metrics: EvaluationResult, executor: ThreadPoolExecutor, report: Callable[[dict], None] | None = None
     ) -> Future[None] | None:
         """Record common validation results and publish the epoch's artifacts.
@@ -284,8 +286,8 @@ class Trainer:
             Future[None] | None: Write to await on rank zero before saving another epoch.
         """
         improved = self.progress.finish_epoch(**metrics["mean"])
-        if self.primary:
-            self.records.rows.append(epoch_row(self.progress, metrics))
+        if self.is_main_process:
+            self.records.rows.append(build_epoch_record(self.progress, metrics))
         return save_checkpoint(
             Path(run, "last.pt"),
             self.progress,
@@ -307,19 +309,19 @@ class Trainer:
         Raises:
             RuntimeError: If the generator did not complete an update.
         """
-        cfg = self.config.train
+        training_config = self.config.train
         epoch = self.progress.epoch
         cast(DistributedSampler, training.sampler).set_epoch(epoch)
         cast(TrainingDataset, training.dataset).epoch.fill_(epoch)
-        self.stepped.clear()
+        self.updated_optimizers.clear()
         self.generator.train()
-        if self.cuda:
+        if self.use_cuda:
             torch.backends.cudnn.benchmark = True
         for index, batch in enumerate(training):
             gt = batch["gt"].to(self.device, non_blocking=True).float().div_(255)
-            lr = downsample_image(gt, self.config.model.scale)
+            lr = bicubic_downsample(gt, self.config.model.scale)
             losses = self.train_batch(lr, gt)
-            if self.progress.step == 1 or self.progress.step % cfg.log_interval == 0:
+            if self.progress.step == 1 or self.progress.step % training_config.log_interval == 0:
                 values = torch.stack(list(losses.values()))
                 if self.world_size > 1:
                     dist.all_reduce(values)
@@ -328,11 +330,11 @@ class Trainer:
                     scalars = dict(zip(losses, values.tolist(), strict=True))
                     for name, value in scalars.items():
                         log(f"train/{name}", value, self.progress.step)
-                    print(f"Epoch {epoch + 1}/{cfg.epochs} batch {index + 1}/{len(training)} loss {scalars['generator']:.6f}")
-        if self.g_optimizer not in self.stepped:
+                    print(f"Epoch {epoch + 1}/{training_config.epochs} batch {index + 1}/{len(training)} loss {scalars['generator']:.6f}")
+        if self.generator_optimizer not in self.updated_optimizers:
             raise RuntimeError("No generator updates completed in this epoch")
         for scheduler in self.schedulers:
-            if scheduler.optimizer in self.stepped:
+            if scheduler.optimizer in self.updated_optimizers:
                 scheduler.step()
 
     def _validate(self, validation: dict[str, list[dict]]) -> EvaluationResult:
@@ -345,7 +347,7 @@ class Trainer:
             Global scores after reducing distributed totals.
         """
         # Avoid tuning cuDNN for each benchmark image shape.
-        if self.cuda:
+        if self.use_cuda:
             torch.backends.cudnn.benchmark = False
         # Local BatchNorm updates can differ. All shards must score the same exported network.
         if self.world_size > 1:
@@ -355,9 +357,11 @@ class Trainer:
                 for buffer in network.buffers():
                     if buffer.device.type == self.device.type:
                         dist.broadcast(buffer, src=0)
-        return evaluate_batches(self.exported, validation, self.config, self.device, perceptual=self.perceptual, distributed=self.world_size > 1)
+        return evaluate_batches(
+            self.eval_generator, validation, self.config, self.device, lpips_model=self.lpips_model, distributed=self.world_size > 1
+        )
 
-    def train_epochs(self, training: DataLoader, validation: dict[str, list[dict]], run: Path) -> None:
+    def fit(self, training: DataLoader, validation: dict[str, list[dict]], run: Path) -> None:
         """Train through the target epoch and export the final networks.
 
         Args:
@@ -368,12 +372,12 @@ class Trainer:
         Raises:
             RuntimeError: If an entire epoch completes without a generator update.
         """
-        cfg = self.config.train
+        training_config = self.config.train
         with ExitStack() as stack:
-            if self.cuda:
+            if self.use_cuda:
                 stack.callback(setattr, torch.backends.cudnn, "benchmark", torch.backends.cudnn.benchmark)
             report = training_writer = None
-            if self.primary:
+            if self.is_main_process:
                 from torch.utils.tensorboard import SummaryWriter
 
                 # Training uses batch steps while validation uses epochs. Purge each timeline independently.
@@ -385,16 +389,16 @@ class Trainer:
                     report(self.records.rows[-1])
             executor = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="srgan-save"))
             pending = None
-            while self.progress.epoch < cfg.epochs:
+            while self.progress.epoch < training_config.epochs:
                 self.train_epoch(training, training_writer.add_scalar if training_writer else None)
                 metrics = self._validate(validation)
                 if pending is not None:
                     pending.result()
-                pending = self._save_epoch(run, metrics, executor, report)
+                pending = self._save_epoch_checkpoint(run, metrics, executor, report)
             if pending is not None:
                 pending.result()
-        if self.primary:
-            save_weights(Path(run, "generator.pt"), self.exported)
+        if self.is_main_process:
+            save_weights(Path(run, "generator.pt"), self.eval_generator)
             if self.discriminator is not None:
                 save_weights(Path(run, "discriminator.pt"), self.discriminator)
 
@@ -430,35 +434,35 @@ def train(
             incompatible or the target epoch has already been reached.
         RuntimeError: If an epoch finishes without a generator update.
     """
-    cfg = load_config(config)
+    recipe = load_config(config)
     if initial_weights is not None:
         if resume:
             raise ValueError("Choose either resume or initial_weights")
-        cfg = replace(cfg, model=replace(cfg.model, initial_weights=str(initial_weights)))
-    if cfg.model.stage == "srgan" and not (resume or cfg.model.initial_weights):
+        recipe = replace(recipe, model=replace(recipe.model, initial_weights=str(initial_weights)))
+    if recipe.model.stage == "srgan" and not (resume or recipe.model.initial_weights):
         raise ValueError("Initialize SRGAN with a trained SRResNet generator using --initial-weights or model.initial_weights")
-    with use_training_device(device) as target:
+    with training_context(device) as target:
         world_size = dist.get_world_size() if dist.is_initialized() else 1
         rank = dist.get_rank() if world_size > 1 else 0
-        random.seed(cfg.train.seed + rank)
-        torch.manual_seed(cfg.train.seed + rank)
-        training, validation, metadata = build_training_data(cfg, target, rank=rank, world_size=world_size)
+        random.seed(recipe.train.seed + rank)
+        torch.manual_seed(recipe.train.seed + rank)
+        training, validation, metadata = build_training_data(recipe, target, rank=rank, world_size=world_size)
         checkpoint = Path(resume) if resume else None
-        trainer = Trainer(cfg, target, checkpoint, features, metadata=metadata)
-        if trainer.progress.epoch >= cfg.train.epochs:
+        trainer = Trainer(recipe, target, checkpoint, features, metadata=metadata)
+        if trainer.progress.epoch >= recipe.train.epochs:
             raise ValueError("Set train.epochs higher than the completed epoch to resume")
-        run = checkpoint.parent if checkpoint else Path(output, cfg.name, datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+        run = checkpoint.parent if checkpoint else Path(output, recipe.name, datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
         if world_size > 1:
             paths = [str(run)]
             dist.broadcast_object_list(paths, src=0)
             run = Path(paths[0])
         if rank == 0:
             if checkpoint:
-                trainer.records.publish(run, cfg.evaluation.selection_metric)
+                trainer.records.save_artifacts(run, recipe.evaluation.selection_metric)
             else:
                 run.mkdir(parents=True)
-            save_run_metadata(run, cfg, target, metadata, "inductor" if trainer.compiled else "eager", trainer.progress.epoch)
-        trainer.train_epochs(training, validation, run)
+            save_run_metadata(run, recipe, target, metadata, "inductor" if trainer.use_compile else "eager", trainer.progress.epoch)
+        trainer.fit(training, validation, run)
         if world_size > 1:
             dist.barrier()
         return run

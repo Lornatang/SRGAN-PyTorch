@@ -73,7 +73,7 @@ def save_image(path: Path, bgr: np.ndarray) -> None:
         raise OSError(f"Cannot write image: {path}")
 
 
-def crop_patch(image: np.ndarray, size: int, *, rng: random.Random) -> np.ndarray:
+def random_crop(image: np.ndarray, size: int, *, rng: random.Random) -> np.ndarray:
     """Extract a random training patch.
 
     Args:
@@ -93,7 +93,7 @@ def crop_patch(image: np.ndarray, size: int, *, rng: random.Random) -> np.ndarra
 
 
 @lru_cache(maxsize=128)
-def _build_resize_kernel(length: int, scale: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+def _build_bicubic_kernel(length: int, scale: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """Cache antialias weights and reflected indices for one axis.
 
     Args:
@@ -116,7 +116,7 @@ def _build_resize_kernel(length: int, scale: int, device: torch.device) -> tuple
     return weights.to(device), indices.to(device)
 
 
-def downsample_image(image: torch.Tensor, scale: int) -> torch.Tensor:
+def bicubic_downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
     """Generate a low-resolution input with antialiased bicubic filtering.
 
     Args:
@@ -134,6 +134,6 @@ def downsample_image(image: torch.Tensor, scale: int) -> torch.Tensor:
     # Filtering the last axis after each transpose restores the original axis order.
     for _ in range(2):
         image = image.transpose(-2, -1)
-        weights, indices = _build_resize_kernel(image.size(-1), scale, image.device)
+        weights, indices = _build_bicubic_kernel(image.size(-1), scale, image.device)
         image = image[..., indices] @ weights.to(dtype=image.dtype)
     return image.clamp_(0, 1)

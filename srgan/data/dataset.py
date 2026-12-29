@@ -26,7 +26,7 @@ from huggingface_hub import snapshot_download
 from torch.utils.data import DataLoader, Dataset, DistributedSampler, default_collate
 
 from srgan.config import BenchmarkSource, Config, DatasetSource
-from srgan.utils.image import bgr_to_tensor, crop_patch
+from srgan.utils.image import bgr_to_tensor, random_crop
 
 
 class _ParquetDataset(Dataset):
@@ -96,7 +96,7 @@ class _ParquetDataset(Dataset):
         """
         return len(self.indices)
 
-    def decode_image(self, column: str, index: int) -> np.ndarray:
+    def _decode_image(self, column: str, index: int) -> np.ndarray:
         """Decode one embedded image without extracting a file.
 
         Args:
@@ -158,7 +158,7 @@ class TrainingDataset(_ParquetDataset):
         row = self.indices[index]
         name = self.names[row]
         rng = random.Random(f"{self.seed}:{int(self.epoch)}:{name}")
-        patch = crop_patch(self.decode_image("image", row), self.patch_size, rng=rng)
+        patch = random_crop(self._decode_image("image", row), self.patch_size, rng=rng)
         return {"gt": bgr_to_tensor(patch, normalize=False), "name": name}
 
 
@@ -207,7 +207,7 @@ class BenchmarkDataset(_ParquetDataset):
         """
         row = self.indices[index]
         name = self.names[row]
-        lr, gt = (bgr_to_tensor(self.decode_image(side, row)) for side in ("lr", "gt"))
+        lr, gt = (bgr_to_tensor(self._decode_image(side, row)) for side in ("lr", "gt"))
         if gt.shape[-2:] != tuple(side * self.scale for side in lr.shape[-2:]):
             raise ValueError(f"Image size mismatch at scale {self.scale}: {name}")
         return {"lr": lr, "gt": gt, "name": name}
