@@ -25,7 +25,7 @@ from srgan.models.networks import Discriminator, Generator
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
 def test_generator_upscales_by_requested_factor(scale):
-    """Check non-square outputs and the upsampling keys used by v1 weights.
+    """Check non-square outputs and the upsampling keys used by published weights.
 
     Args:
         scale (int): Magnification to exercise.

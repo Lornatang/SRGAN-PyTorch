@@ -28,8 +28,6 @@ from srgan.models.networks import Discriminator, Generator
 
 from .files import stage_output_file
 
-WEIGHTS_FORMAT = "srgan.weights.v1"
-TRAINING_FORMAT = "srgan.training.v4"
 MODELS: dict[str, type[Generator] | type[Discriminator]] = {"generator": Generator, "discriminator": Discriminator}
 
 
@@ -135,6 +133,20 @@ class TrainingRecords:
                     csv.DictWriter(handle, fieldnames=list(self.rows[0])).writerow(self.rows[-1])
 
 
+def _model_weights(model: Generator | Discriminator, parameters: dict) -> dict:
+    """Describe the network associated with a live or averaged parameter snapshot.
+
+    Args:
+        model: Network providing the role and constructor arguments.
+        parameters: Parameters and buffers to export.
+
+    Returns:
+        Standalone weights shared by final and best exports.
+    """
+    kind = "generator" if isinstance(model, Generator) else "discriminator"
+    return {"kind": kind, "architecture": model.architecture, "parameters": parameters}
+
+
 def save_weights(path: Path, model: Generator | Discriminator, *, copies: tuple[Path, ...] = ()) -> None:
     """Export a standalone network with its constructor parameters.
 
@@ -143,9 +155,7 @@ def save_weights(path: Path, model: Generator | Discriminator, *, copies: tuple[
         model (Generator | Discriminator): Unwrapped generator or discriminator.
         copies (tuple[Path, ...], optional): Additional names for the same serialized weights.
     """
-    kind = "generator" if isinstance(model, Generator) else "discriminator"
-    payload = {"format": WEIGHTS_FORMAT, "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()}
-    _save_payload(path, payload, copies=copies)
+    _save_payload(path, _model_weights(model, model.state_dict()), copies=copies)
 
 
 def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminator:
@@ -159,10 +169,12 @@ def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminat
         Generator | Discriminator: Strictly loaded CPU network in evaluation mode.
 
     Raises:
-        ValueError: If the file format or saved network role does not match the request.
+        ValueError: If the network role differs or the model description is incomplete.
     """
     data = torch.load(path, map_location="cpu", weights_only=True)
-    if kind not in MODELS or data.get("format") != WEIGHTS_FORMAT or data.get("kind") != kind:
+    if not isinstance(data, dict) or not isinstance(data.get("architecture"), dict) or not isinstance(data.get("parameters"), dict):
+        raise ValueError(f"Expected standalone {kind} weights at {path}")
+    if kind not in MODELS or data.get("kind") != kind:
         raise ValueError(f"Expected {kind} weights at {path}, got {data.get('kind')}")
     model = MODELS[kind](**data["architecture"])
     model.load_state_dict(data["parameters"])
@@ -243,7 +255,6 @@ def save_checkpoint(
         if streams is None:
             return None
     payload = {
-        "format": TRAINING_FORMAT,
         "settings": settings,
         "progress": asdict(progress),
         "states": {name: component.state_dict() for name, component in components.items()},
@@ -259,7 +270,7 @@ def save_checkpoint(
         parameters = states["generator"]
         if "ema" in states:
             parameters = {key.removeprefix("module."): value for key, value in states["ema"].items() if key.startswith("module.")}
-        weights = {"format": WEIGHTS_FORMAT, "kind": "generator", "architecture": components["generator"].architecture, "parameters": parameters}
+        weights = _model_weights(components["generator"], parameters)
         records.best.update(dict.fromkeys(improved, weights))
     # Rows and CPU tensors are immutable after capture. Only the containers need copying.
     snapshot["rows"] = records.rows.copy()
@@ -280,16 +291,22 @@ def load_checkpoint(path: Path, components: dict, settings: dict, *, records: Tr
         TrainingProgress: State at the last completed epoch.
 
     Raises:
-        ValueError: If the checkpoint format, training settings or component names differ.
+        ValueError: If the training state is incomplete or the settings or component names differ.
     """
     data = torch.load(path, map_location="cpu", weights_only=True)
     if (
-        data.get("format") != TRAINING_FORMAT
-        or data["settings"] != settings
+        not isinstance(data, dict)
+        or data.get("settings") != settings
+        or not isinstance(data.get("progress"), dict)
+        or not isinstance(data.get("states"), dict)
         or data["states"].keys() != components.keys()
+        or not isinstance(data.get("rank_rng"), list)
         or len(data["rank_rng"]) != settings["world_size"]
+        or not isinstance(data.get("rows"), list)
+        or not isinstance(data.get("best"), dict)
     ):
         raise ValueError(f"Checkpoint does not match the training configuration: {path}")
+    progress = TrainingProgress(**data["progress"])
     for name, component in components.items():
         component.load_state_dict(data["states"][name])
     rank = dist.get_rank() if settings["world_size"] > 1 else 0
@@ -301,4 +318,4 @@ def load_checkpoint(path: Path, components: dict, settings: dict, *, records: Tr
     torch.set_rng_state(rng["torch"])
     if rng["cuda"] is not None:
         torch.cuda.set_rng_state(rng["cuda"])
-    return TrainingProgress(**data["progress"])
+    return progress

@@ -147,7 +147,10 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     fresh = replace(cfg, model=replace(cfg.model, initial_weights=None))
     run = train(fresh, device="cpu", output=tmp_path, features=features, initial_weights=cfg.model.initial_weights)
     first = torch.load(Path(run, "last.pt"), weights_only=True)
-    assert first["format"] == "srgan.training.v4"
+    assert set(first) == {"settings", "progress", "states", "rank_rng", "rows", "best"}
+    assert set(first["best"]["psnr"]) == {"kind", "architecture", "parameters"}
+    with pytest.raises(ValueError, match="standalone"):
+        load_weights(Path(run, "last.pt"))
     assert first["settings"]["device_type"] == "cpu" and len(first["rank_rng"]) == 1
     assert first["progress"]["epoch"] == first["states"]["ema"]["n_averaged"] == 1
     assert first["states"]["generator_scheduler"]["last_epoch"] == 1

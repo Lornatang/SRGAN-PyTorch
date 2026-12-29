@@ -39,6 +39,9 @@ def test_weights_round_trip_both_model_types(tmp_path, kind):
     alias = Path(tmp_path, "alias.pt")
     save_weights(path, model, copies=(alias,))
     assert alias.read_bytes() == path.read_bytes()
+    assert set(torch.load(path, weights_only=True)) == {"kind", "architecture", "parameters"}
+    with pytest.raises(ValueError, match="configuration"):
+        load_checkpoint(path, {}, {})
     loaded = load_weights(path, kind)
     size = 8 if kind == "generator" else 96
     inputs = torch.rand(1, 3, size, size)

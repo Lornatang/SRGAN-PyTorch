@@ -7,7 +7,7 @@
 - Ship six recipes under `srgan/configs/`. Use a short name or a YAML path in the CLI and Python API.
 - Specify dataset sources, expected benchmark counts and degradation labels in recipes. Separate generator and discriminator updates.
 - Pin PyTorch 2.16.0 and TorchVision 0.29.2. Use the same dependency lock for local development and CI.
-- Recover CSV history and best generators from v4 checkpoints after a failed write. Preserve original run metadata and record each launch.
+- Recover CSV history and best generators from training checkpoints after a failed write. Preserve original run metadata and record each launch.
 
 - Use all 4,891 ImageNet originals for training. Run SRResNet for 3,279 epochs and SRGAN for two 328-epoch phases.
 - Switched SRGAN to post-ReLU VGG19 features scaled by 1/12.75 and adversarial loss. Kept RGB in [0, 1] and EMA for validation and export.
@@ -31,7 +31,7 @@
 - Moved clipping out of the generator so pixel loss retains gradients outside the display range.
 - Unified the SRResNet and SRGAN updates, skipped disabled networks and recorded successful optimizer updates separately from batches.
 - Added configurable prediction batches and tiled prediction. Image exports now round to the nearest 8-bit level.
-- Kept standalone v1 weights and introduced full training checkpoints with dataset, feature extractor, device and process count checks on resume.
+- Kept standalone model weights and introduced full training checkpoints with dataset, feature extractor, device and process count checks on resume.
 - Stabilized SSIM on flat patches and refreshed the Set5 and Set14 measurements.
 - Clipped bicubic training inputs to the RGB range and kept discriminator BatchNorm statistics fixed during generator updates.
 - Added per-image random crops and bicubic downsampling for training on full-resolution images of varying sizes.

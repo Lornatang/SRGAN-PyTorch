@@ -41,7 +41,7 @@ to the same Python API used by notebooks and tests. Start with a single working 
    the new task uses. Check output shape, range, gradients and overfitting on one tiny example.
 3. Put independent YAML recipes in the package's `configs/` directory. Pin dataset revisions and splits.
    Specify preprocessing, units, expected pair counts, validation and the metric selecting the best weights.
-4. Update the weight format identifier, model constructors, CLI defaults, download URL and checksum manifest.
+4. Update model constructors, CLI defaults, the download URL and the checksum manifest.
    Ship the new project's own weights and measurements. Adapt the scale matrix and installed-wheel checks
    to the published models. Replace the example images, benchmark table, citation and experiment guide.
 5. Verify a clean install outside the checkout. Exercise CLI prediction, training, interruption, resume

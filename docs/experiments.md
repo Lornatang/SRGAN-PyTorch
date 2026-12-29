@@ -205,9 +205,9 @@ Each fresh run creates `results/train/<recipe-name>/<timestamp>/`.
 | `last.pt` | Full state for the next epoch, including optimizer, scheduler, scaler, EMA and random streams as applicable |
 
 `step` counts processed batches. `generator_updates` and `discriminator_updates` count successful optimizer
-steps, which may differ when AMP skips an update. The inference files retain the `srgan.weights.v1` format.
+steps, which may differ when AMP skips an update. Standalone exports contain the network kind, architecture and parameters.
 A single background writer commits the CPU snapshot to `last.pt` by atomic replacement before updating best weights
-and CSV rows. The `srgan.training.v4` snapshot includes per-rank random states, the history of validation rows and
+and CSV rows. The training snapshot includes per-rank random states, the history of validation rows and
 up to two best generator snapshots. Allow extra host and disk space for these snapshots. The trainer checks the
 pending write before saving another epoch and before returning.
 
