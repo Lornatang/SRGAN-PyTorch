@@ -19,6 +19,7 @@ import torch
 from torch import nn
 
 from srgan.losses.content_loss import ContentLoss
+from srgan.metrics.quality import load_lpips_model
 from srgan.models.networks import Discriminator, Generator
 
 
@@ -101,3 +102,19 @@ def test_discriminator_accepts_non_default_patch():
     net.pool.register_forward_hook(pool_call)
     torch.testing.assert_close(net(x), net.classifier(net.features(x).flatten(1)), rtol=0, atol=0)
     pool_call.assert_not_called()
+
+
+def test_lpips_loads_verified_calibration_offline(monkeypatch):
+    """Exercise the packaged calibration with a local SqueezeNet trunk.
+
+    Args:
+        monkeypatch: Replace the network download with an untrained backbone.
+    """
+    from torchvision.models import squeezenet1_1
+
+    monkeypatch.setattr("lpips.pretrained_networks.tv.squeezenet1_1", Mock(return_value=squeezenet1_1(weights=None)))
+    model = load_lpips_model(torch.device("cpu"))
+    image = torch.rand(1, 3, 64, 64)
+    assert model(image, image).item() == 0
+    assert model(image, -image).item() > 0
+    assert not any(parameter.requires_grad for parameter in model.parameters())

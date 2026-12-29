@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Load the SHA-256 verified LPIPS calibration on PyTorch 2.16 and check all seven learned layers.
+- Ship six recipes under `srgan/configs/`. Use a short name or a YAML path in the CLI and Python API.
+- Specify dataset sources, expected benchmark counts and degradation labels in recipes. Separate generator and discriminator updates.
 - Pin PyTorch 2.16.0 and TorchVision 0.29.2. Use the same dependency lock for local development and CI.
 - Recover CSV history and best generators from v4 checkpoints after a failed write. Preserve original run metadata and record each launch.
 

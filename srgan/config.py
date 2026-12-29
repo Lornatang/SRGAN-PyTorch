@@ -54,12 +54,29 @@ class DatasetSource:
         return Path(self.dataset).name
 
 
-IMAGENET = DatasetSource("ChangyuLiu/ImageNet", "validation", "2eeae33e131bf1db85641c447f20e2a5575480d1")
-BENCHMARKS = (
-    DatasetSource("ChangyuLiu/Set5", "test", "dc763738f41206a7f195831e50f0cf16a4abd051"),
-    DatasetSource("ChangyuLiu/Set14", "test", "8dda982e72f45629547286319c2d10c7fd393d53"),
-    DatasetSource("ChangyuLiu/BSD100", "test", "fd7f0f514e6ca10583505ecafc6af7e74d4d6af0"),
-)
+@dataclass(frozen=True)
+class BenchmarkSource(DatasetSource):
+    """Define the checks applied to one paired evaluation split.
+
+    Attributes:
+        degradation: Required degradation label for each selected pair.
+        expected_count: Required number of pairs at the chosen scale, if specified.
+    """
+
+    degradation: str = "bicubic"
+    expected_count: int | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the split identity and per-scale requirements.
+
+        Raises:
+            ValueError: If the degradation or pair count is invalid.
+        """
+        super().__post_init__()
+        if not isinstance(self.degradation, str) or not self.degradation.strip():
+            raise ValueError("Expected a degradation label")
+        if self.expected_count is not None and (type(self.expected_count) is not int or self.expected_count < 1):
+            raise ValueError("expected_count must be a positive integer")
 
 
 @dataclass(frozen=True)
@@ -94,7 +111,7 @@ class DataConfig:
         validation_batch_size (int): Maximum number of equal-size benchmark pairs per rank and batch.
     """
 
-    train: DatasetSource = IMAGENET
+    train: DatasetSource
     patch_size: int = 96
     batch_size: int = 16
     workers: int = 4
@@ -160,12 +177,12 @@ class EvaluationConfig:
     Attributes:
         selection_metric (str): Maximize PSNR or minimize LPIPS when selecting the best generator.
         y_only (bool): Compute PSNR and SSIM on BT.601 luminance when true and RGB otherwise.
-        benchmarks (tuple[DatasetSource, ...]): Paired snapshots with equal weight in the selection metric.
+        benchmarks (tuple[BenchmarkSource, ...]): Paired snapshots with equal weight in the selection metric.
     """
 
+    benchmarks: tuple[BenchmarkSource, ...]
     selection_metric: str = "psnr"
     y_only: bool = True
-    benchmarks: tuple[DatasetSource, ...] = BENCHMARKS
 
 
 @dataclass(frozen=True)
@@ -181,12 +198,12 @@ class Config:
         evaluation (EvaluationConfig): Checkpoint selection and benchmark settings.
     """
 
+    data: DataConfig
+    evaluation: EvaluationConfig
     model: ModelConfig = ModelConfig()
-    data: DataConfig = DataConfig()
     train: TrainingConfig = TrainingConfig()
     optimizer: OptimizerConfig = OptimizerConfig()
     loss: LossConfig = LossConfig()
-    evaluation: EvaluationConfig = EvaluationConfig()
 
     def __post_init__(self) -> None:
         """Check individual fields and constraints across recipe sections.
@@ -212,7 +229,7 @@ class Config:
                     raise ValueError(f"{name} must be an integer >= {minimum}")
         if m.scale not in (2, 4, 8) or d.patch_size % m.scale:
             raise ValueError("scale must be 2, 4 or 8 and divide patch_size")
-        if not isinstance(d.train, DatasetSource) or not ev.benchmarks or not all(isinstance(src, DatasetSource) for src in ev.benchmarks):
+        if not isinstance(d.train, DatasetSource) or not ev.benchmarks or not all(isinstance(src, BenchmarkSource) for src in ev.benchmarks):
             raise ValueError("Provide a training source and at least one benchmark")
         if len({src.name.casefold() for src in ev.benchmarks}) != len(ev.benchmarks):
             raise ValueError("Benchmarks must have unique names")
@@ -262,7 +279,7 @@ def load_config(path: Config | str | Path) -> Config:
     """Load a nested YAML recipe or reuse an existing configuration.
 
     Args:
-        path (Config | str | Path): Validated configuration or path to a YAML file.
+        path (Config | str | Path): Validated configuration, built-in recipe name or path to a YAML file.
 
     Returns:
         Config: Recipe with defaults applied and cross-section constraints checked.
@@ -274,7 +291,10 @@ def load_config(path: Config | str | Path) -> Config:
     """
     if isinstance(path, Config):
         return path
-    values = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    recipe = Path(path)
+    if not recipe.suffix and recipe.name == str(path) and not recipe.is_file():
+        recipe = Path(__file__).with_name("configs") / f"{recipe.name}.yaml"
+    values = yaml.safe_load(recipe.read_text(encoding="utf-8"))
     if not isinstance(values, dict):
         raise ValueError(f"Expected YAML mapping in {path}")
     try:
@@ -283,7 +303,7 @@ def load_config(path: Config | str | Path) -> Config:
             data["train"] = DatasetSource(**data["train"])
         evaluation = values.pop("evaluation", {})
         if "benchmarks" in evaluation:
-            evaluation["benchmarks"] = tuple(DatasetSource(**item) for item in evaluation["benchmarks"])
+            evaluation["benchmarks"] = tuple(BenchmarkSource(**item) for item in evaluation["benchmarks"])
         optimizer = values.pop("optimizer", {})
         if "milestones" in optimizer:
             optimizer["milestones"] = tuple(optimizer["milestones"])

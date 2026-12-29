@@ -21,7 +21,7 @@ import torch.distributed as dist
 from torch import nn
 from torch.utils.data import DataLoader
 
-from srgan.config import PRETRAINED_DIR, Config, DatasetSource, load_config
+from srgan.config import PRETRAINED_DIR, BenchmarkSource, Config, load_config
 from srgan.data.dataset import BenchmarkDataset
 from srgan.metrics.quality import EvaluationResult, compute_psnr_ssim, load_lpips_model
 from srgan.utils.checkpoint import load_weights
@@ -128,7 +128,7 @@ def evaluate(
     if datasets is not None:
         sources = {src.name: src for src in cfg.evaluation.benchmarks}
         sources.update({src.dataset: src for src in cfg.evaluation.benchmarks})
-        selected = tuple(sources.get(name) or DatasetSource(name) for name in datasets)
+        selected = tuple(sources.get(name) or BenchmarkSource(name) for name in datasets)
         cfg = replace(cfg, evaluation=replace(cfg.evaluation, benchmarks=selected))
     target = resolve_device(device)
     model = load_weights(Path(weights) if weights else Path(PRETRAINED_DIR, f"{cfg.name}.pt"))

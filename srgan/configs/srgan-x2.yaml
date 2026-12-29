@@ -39,11 +39,17 @@ evaluation:
   y_only: true
   benchmarks:
   - dataset: ChangyuLiu/Set5
+    degradation: bicubic
+    expected_count: 5
     split: test
     revision: dc763738f41206a7f195831e50f0cf16a4abd051
   - dataset: ChangyuLiu/Set14
+    degradation: bicubic
+    expected_count: 14
     split: test
     revision: 8dda982e72f45629547286319c2d10c7fd393d53
   - dataset: ChangyuLiu/BSD100
+    degradation: bicubic
+    expected_count: 100
     split: test
     revision: fd7f0f514e6ca10583505ecafc6af7e74d4d6af0

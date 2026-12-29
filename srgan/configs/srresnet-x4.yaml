@@ -1,9 +1,9 @@
 model:
-  stage: srgan
-  scale: 8
+  stage: srresnet
+  scale: 4
   channels: 64
   blocks: 16
-  initial_weights: results/pretrained_models/srresnet-x8.pt
+  initial_weights: null
 
 data:
   train:
@@ -17,7 +17,7 @@ data:
   validation_batch_size: 8
 
 train:
-  epochs: 656
+  epochs: 3279
   seed: 0
   ema_decay: 0.999
   ema_buffers: false
@@ -25,25 +25,31 @@ train:
 
 optimizer:
   lr: 0.0001
-  eps: 0.0001
-  milestones: [328]
+  eps: 1.0e-08
+  milestones: []
   gamma: 0.1
 
 loss:
-  pixel: 0.0
-  content: 1.0
-  adversarial: 0.001
+  pixel: 1.0
+  content: 0.0
+  adversarial: 0.0
 
 evaluation:
-  selection_metric: lpips
+  selection_metric: psnr
   y_only: true
   benchmarks:
   - dataset: ChangyuLiu/Set5
+    degradation: bicubic
+    expected_count: 5
     split: test
     revision: dc763738f41206a7f195831e50f0cf16a4abd051
   - dataset: ChangyuLiu/Set14
+    degradation: bicubic
+    expected_count: 14
     split: test
     revision: 8dda982e72f45629547286319c2d10c7fd393d53
   - dataset: ChangyuLiu/BSD100
+    degradation: bicubic
+    expected_count: 100
     split: test
     revision: fd7f0f514e6ca10583505ecafc6af7e74d4d6af0

@@ -25,10 +25,8 @@ from datasets.arrow_dataset import Dataset as ArrowDataset
 from huggingface_hub import snapshot_download
 from torch.utils.data import DataLoader, Dataset, DistributedSampler, default_collate
 
-from srgan.config import Config, DatasetSource
+from srgan.config import BenchmarkSource, Config, DatasetSource
 from srgan.utils.image import bgr_to_tensor, crop_patch
-
-BENCHMARK_SIZES = {"set5": 5, "set14": 14, "bsd100": 100}
 
 
 class _ParquetDataset(Dataset):
@@ -165,20 +163,20 @@ class TrainingDataset(_ParquetDataset):
 
 
 class BenchmarkDataset(_ParquetDataset):
-    """Read stored bicubic benchmark pairs at one scale without resampling."""
+    """Read stored benchmark pairs at one scale without resampling."""
 
     columns = ("filename", "lr", "gt", "scale", "degradation")
 
-    def __init__(self, source: DatasetSource, scale: int):
+    def __init__(self, source: BenchmarkSource, scale: int):
         """Select and validate the benchmark rows for one scale.
 
         Args:
-            source (DatasetSource): Hub or local snapshot containing the benchmark split.
+            source (BenchmarkSource): Snapshot with the expected degradation and optional pair count.
             scale (int): Upscaling factor to select from the stored pairs.
 
         Raises:
             ValueError: If the selection is empty, a named benchmark has the wrong count,
-                a filename repeats or the degradation differs from bicubic.
+                a filename repeats or the degradation differs from the configured label.
         """
         super().__init__(source)
         self.scale = scale
@@ -186,11 +184,11 @@ class BenchmarkDataset(_ParquetDataset):
         factors = rows.column("scale").to_pylist()
         methods = rows.column("degradation").to_pylist()
         self.indices = [i for i, factor in enumerate(factors) if factor == scale]
-        expected = BENCHMARK_SIZES.get(source.name.casefold())
+        expected = source.expected_count
         if not self.indices or (expected and len(self.indices) != expected):
             raise ValueError(f"{source.name} x{scale} expected {expected or 'at least one'} pairs, found {len(self.indices)}")
-        if any(methods[i] != "bicubic" for i in self.indices):
-            raise ValueError(f"{source.name} x{scale} requires bicubic degradation")
+        if any(methods[i] != source.degradation for i in self.indices):
+            raise ValueError(f"{source.name} x{scale} requires {source.degradation} degradation")
         if len({self.names[i].casefold() for i in self.indices}) != len(self.indices):
             raise ValueError(f"Duplicate filename in {source.name} x{scale}")
 

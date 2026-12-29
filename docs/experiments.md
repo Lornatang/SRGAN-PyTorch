@@ -1,6 +1,6 @@
 # Running experiments
 
-All relative paths resolve from your working directory. Each recipe in [configs](../configs) works for training and evaluation.
+All relative paths resolve from your working directory. Use a [built-in recipe](../srgan/configs) by name (for example, `srgan-x4`) or a custom YAML path.
 The [Config definition](../srgan/config.py) contains the complete field list and defaults.
 
 ## Inputs
@@ -39,7 +39,9 @@ shard needs its index and count. Root-level files and unnumbered names such as `
 unsupported. An incomplete sequence or a mismatched count fails before training starts.
 
 The reader validates the required columns, unique filenames within each scale and the LR/GT dimensions.
-Set5, Set14 and BSD100 require 5, 14 and 100 bicubic pairs respectively at the requested scale. The stored 3× pairs are
+The supplied recipes require 5, 14 and 100 bicubic pairs for Set5, Set14 and BSD100 respectively.
+For a different benchmark, set `degradation` to the label in its rows and optionally provide a positive
+`expected_count` at the selected scale. Matching LR/GT dimensions and the numbered Parquet layout are still required. The stored 3× pairs are
 available for data inspection. Models support 2×, 4× and 8×.
 
 ### Local snapshots
@@ -63,10 +65,16 @@ evaluation:
   y_only: true
   benchmarks:
     - dataset: /data/Set5
+      degradation: bicubic
+      expected_count: 5
       split: test
     - dataset: /data/Set14
+      degradation: bicubic
+      expected_count: 14
       split: test
     - dataset: /data/BSD100
+      degradation: bicubic
+      expected_count: 100
       split: test
 ```
 
@@ -162,7 +170,7 @@ so spawned workers can import the script safely.
 Launch one process per GPU with `torchrun`. The same commands work for SRResNet and SRGAN.
 
 ```shell
-torchrun --standalone --nproc-per-node=2 --module srgan train --config configs/srresnet-x4.yaml --device cuda
+torchrun --standalone --nproc-per-node=2 --module srgan train --config srresnet-x4 --device cuda
 ```
 
 CUDA ranks use NCCL and select their device from `LOCAL_RANK`. CPU ranks use Gloo. The global batch size
@@ -215,7 +223,7 @@ To extend a finished run, edit a copy of the original recipe and supply its path
 
 ```shell
 srgan train --config results/train/srgan-x4/RUN/config.yaml --resume results/train/srgan-x4/RUN/last.pt
-srgan evaluate --config configs/srgan-x4.yaml --weights results/train/srgan-x4/RUN/best.pt --lpips
+srgan evaluate --config srgan-x4 --weights results/train/srgan-x4/RUN/best.pt --lpips
 ```
 
 The checkpoint takes priority over `model.initial_weights`. Keep the device type and process count the same.
@@ -254,7 +262,7 @@ from srgan import evaluate, load_config
 
 for scale in (2, 4, 8):
     for model in ("srresnet", "srgan"):
-        config = load_config(f"configs/{model}-x{scale}.yaml")
+        config = load_config(f"{model}-x{scale}")
         scores = evaluate(config)
         for dataset, values in scores["datasets"].items():
             print(config.name, dataset, f"{values['psnr']:.2f} dB", f"{values['ssim']:.4f}")

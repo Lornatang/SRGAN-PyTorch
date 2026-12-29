@@ -12,7 +12,6 @@
 # limitations under the License.
 # ==============================================================================
 import os
-from pathlib import Path
 
 import pytest
 import torch
@@ -55,9 +54,7 @@ def test_released_generator_matches_benchmark_scores(name, set5, set14):
         set5 (tuple[float, float]): Expected PSNR and SSIM on Set5.
         set14 (tuple[float, float]): Expected PSNR and SSIM on Set14.
     """
-    root = Path(__file__).parents[1]
-    config = Path(root, "configs", f"{name}.yaml")
-    result = evaluate(config, download_weights(name), device="cpu", datasets=["Set5", "Set14"])
+    result = evaluate(name, download_weights(name), device="cpu", datasets=["Set5", "Set14"])
     for dataset, count, expected in (("Set5", 5, set5), ("Set14", 14, set14)):
         actual = result["datasets"][dataset]
         assert actual["num_images"] == count

@@ -14,6 +14,7 @@
 import hashlib
 from functools import lru_cache
 from importlib.resources import files
+from io import BytesIO
 from typing import TypedDict
 
 import torch
@@ -114,7 +115,11 @@ def load_lpips_model(device: torch.device) -> nn.Module:
     """
     from lpips import LPIPS
 
-    calibration = files("lpips").joinpath("weights", "v0.1", "squeeze.pth")
-    if hashlib.sha256(calibration.read_bytes()).hexdigest() != _CALIBRATION_SHA256:
+    calibration = files("lpips").joinpath("weights", "v0.1", "squeeze.pth").read_bytes()
+    if hashlib.sha256(calibration).hexdigest() != _CALIBRATION_SHA256:
         raise ValueError("Unexpected LPIPS calibration weights")
-    return LPIPS(net="squeeze", verbose=False).eval().requires_grad_(False).to(device)
+    # LPIPS 0.1.4 ships a pre-ZIP pickle. Deserialize only the exact, verified bytes above.
+    weights = torch.load(BytesIO(calibration), map_location="cpu", weights_only=False)
+    model = LPIPS(net="squeeze", pretrained=False, verbose=False)
+    model.lins.load_state_dict({key.removeprefix("lin"): value for key, value in weights.items()})
+    return model.eval().requires_grad_(False).to(device)

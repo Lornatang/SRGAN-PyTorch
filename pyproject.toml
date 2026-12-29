@@ -71,7 +71,7 @@ dev = [
 ]
 
 [tool.setuptools.package-data]
-srgan = ["SHA256SUMS"]
+srgan = ["SHA256SUMS", "configs/*.yaml"]
 
 [tool.setuptools.packages.find]
 namespaces = true

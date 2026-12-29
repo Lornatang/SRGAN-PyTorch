@@ -13,6 +13,7 @@
 # ==============================================================================
 import csv
 import random
+from collections.abc import Callable
 from concurrent.futures import Executor, Future
 from copy import copy
 from dataclasses import asdict, dataclass, field
@@ -189,18 +190,21 @@ def _copy_to_cpu(value: Any) -> Any:
     return value
 
 
-def _commit_epoch(path: Path, payload: dict, improved: list[str]) -> None:
+def _commit_epoch(path: Path, payload: dict, improved: list[str], report: Callable[[dict], None] | None) -> None:
     """Write the recovery point before updating any derived files.
 
     Args:
         path: Full checkpoint destination.
         payload: Independent CPU snapshot.
         improved: Metrics whose best weights changed in this epoch.
+        report: Log the committed row on the writer thread.
     """
     _save_payload(path, payload)
     if payload["rows"]:
         records = TrainingRecords(payload["rows"], payload["best"])
         records.publish(path.parent, payload["settings"]["evaluation"]["selection_metric"], improved)
+        if report is not None:
+            report(records.rows[-1])
 
 
 def save_checkpoint(
@@ -212,6 +216,7 @@ def save_checkpoint(
     executor: Executor,
     records: TrainingRecords | None = None,
     improved: list[str] | None = None,
+    report: Callable[[dict], None] | None = None,
 ) -> Future[None] | None:
     """Collect random streams and publish one consistent epoch snapshot on rank zero.
 
@@ -223,6 +228,7 @@ def save_checkpoint(
         executor (Executor): Background writer for an independent host snapshot.
         records: Epoch metrics and best snapshots for the current run.
         improved: Metrics whose best weights changed this epoch.
+        report: Optional logger for a committed epoch.
 
     Returns:
         Future[None] | None: Pending write on the primary rank, or None on other ranks.
@@ -258,7 +264,7 @@ def save_checkpoint(
     # Rows and CPU tensors are immutable after capture. Only the containers need copying.
     snapshot["rows"] = records.rows.copy()
     snapshot["best"] = records.best.copy()
-    return executor.submit(_commit_epoch, path, snapshot, improved or [])
+    return executor.submit(_commit_epoch, path, snapshot, improved or [], report)
 
 
 def load_checkpoint(path: Path, components: dict, settings: dict, *, records: TrainingRecords | None = None) -> TrainingProgress:

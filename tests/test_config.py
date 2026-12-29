@@ -17,9 +17,21 @@ from pathlib import Path
 import pytest
 import yaml
 
-from srgan.config import Config, DataConfig, DatasetSource, EvaluationConfig, LossConfig, ModelConfig, OptimizerConfig, TrainingConfig, load_config
+from srgan.config import (
+    BenchmarkSource,
+    Config,
+    DataConfig,
+    DatasetSource,
+    EvaluationConfig,
+    LossConfig,
+    ModelConfig,
+    OptimizerConfig,
+    TrainingConfig,
+    load_config,
+)
 
-ROOT = Path(__file__).parents[1]
+TRAIN = DatasetSource("org/train")
+BENCHMARK = BenchmarkSource("org/test")
 
 
 @pytest.mark.parametrize("stage", ["srresnet", "srgan"])
@@ -32,14 +44,15 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
         scale (int): Upscaling factor under test.
         tmp_path (Path): Temporary directory for the serialized recipe.
     """
-    config = load_config(Path(ROOT, "configs", f"{stage}-x{scale}.yaml"))
+    config = load_config(f"{stage}-x{scale}")
     assert config.name == f"{stage}-x{scale}"
     assert config.model.scale == scale and config.model.stage == stage
     assert config.data.train.dataset == "ChangyuLiu/ImageNet"
     assert config.data.train.split == "validation"
     assert config.data.train.revision
     assert config.data.prefetch_factor == 2 and config.data.validation_batch_size == 8
-    assert config.evaluation.benchmarks == EvaluationConfig().benchmarks
+    assert [src.expected_count for src in config.evaluation.benchmarks] == [5, 14, 100]
+    assert all(src.degradation == "bicubic" for src in config.evaluation.benchmarks)
     assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14", "BSD100"]
     assert all(s.split == "test" and s.revision for s in config.evaluation.benchmarks)
     assert config.optimizer.eps == (1e-8 if scale == 4 else 1e-4)
@@ -71,19 +84,19 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     "options",
     [
         {"model": ModelConfig(scale=3)},
-        {"data": DataConfig(patch_size=95)},
-        {"data": DataConfig(batch_size=0)},
-        {"data": DataConfig(workers=-1)},
-        {"data": DataConfig(prefetch_factor=0)},
-        {"data": DataConfig(validation_batch_size=False)},
+        {"data": DataConfig(train=TRAIN, patch_size=95)},
+        {"data": DataConfig(train=TRAIN, batch_size=0)},
+        {"data": DataConfig(train=TRAIN, workers=-1)},
+        {"data": DataConfig(train=TRAIN, prefetch_factor=0)},
+        {"data": DataConfig(train=TRAIN, validation_batch_size=False)},
         {"train": TrainingConfig(ema_buffers="false")},
         {"train": TrainingConfig(ema_decay=1)},
         {"optimizer": OptimizerConfig(lr=-1)},
         {"optimizer": OptimizerConfig(eps=False)},
         {"optimizer": OptimizerConfig(milestones=(-2,))},
         {"evaluation": EvaluationConfig(benchmarks=())},
-        {"evaluation": EvaluationConfig(selection_metric="unknown")},
-        {"evaluation": EvaluationConfig(benchmarks=(DatasetSource("a/Set5"), DatasetSource("b/set5")))},
+        {"evaluation": EvaluationConfig((BENCHMARK,), selection_metric="unknown")},
+        {"evaluation": EvaluationConfig(benchmarks=(BenchmarkSource("a/Set5"), BenchmarkSource("b/set5")))},
         {"model": ModelConfig(stage="other")},
         {"loss": LossConfig(content=1)},
         {"loss": LossConfig(pixel=0)},
@@ -99,12 +112,14 @@ def test_config_rejects_invalid_values(options):
         options (dict): Section overrides passed to the configuration constructor.
     """
     with pytest.raises(ValueError):
-        Config(**options)
+        Config(**({"data": DataConfig(TRAIN), "evaluation": EvaluationConfig((BENCHMARK,))} | options))
 
 
 @pytest.mark.parametrize(
     "bad",
     [
+        "evaluation: {benchmarks: [{dataset: a, expected_count: 0}]}",
+        "evaluation: {benchmarks: [{dataset: a, degradation: ''}]}",
         "train_dir: old_folder",
         "optimizer: {learing_rate: 0.1}",
         "data: {train: {dataset: x, split: null}}",
@@ -124,7 +139,9 @@ def test_load_config_rejects_invalid_yaml(tmp_path, bad):
         bad (str): YAML text that violates the recipe schema.
     """
     path = Path(tmp_path, "bad.yaml")
-    path.write_text(bad)
+    values = asdict(load_config("srgan-x4"))
+    values.update(yaml.safe_load(bad))
+    path.write_text(yaml.safe_dump(values))
     with pytest.raises(ValueError, match="Invalid recipe"):
         load_config(path)
 
@@ -137,5 +154,5 @@ def test_resume_settings_require_matching_benchmarks(sample_config):
     """
     settings = sample_config.build_resume_settings()
     loader_data = replace(sample_config.data, workers=3, prefetch_factor=4, validation_batch_size=1)
-    assert settings != replace(sample_config, evaluation=EvaluationConfig()).build_resume_settings()
+    assert settings != replace(sample_config, evaluation=EvaluationConfig((BENCHMARK,))).build_resume_settings()
     assert settings == replace(sample_config, data=loader_data).build_resume_settings()

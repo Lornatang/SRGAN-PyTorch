@@ -20,7 +20,7 @@ import pytest
 import torch
 from conftest import encode_image, make_image_pair, write_shard
 
-from srgan.config import DatasetSource
+from srgan.config import BenchmarkSource, DatasetSource, load_config
 from srgan.data.dataset import BenchmarkDataset, TrainingDataset, build_training_data
 from srgan.metrics.quality import compute_psnr_ssim
 from srgan.utils.image import bgr_to_tensor, crop_patch, downsample_image, tensor_to_bgr
@@ -39,7 +39,7 @@ def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
 
     fetch = Mock(return_value=str(tmp_path))
     monkeypatch.setattr("srgan.data.dataset.snapshot_download", fetch)
-    data = BenchmarkDataset(DatasetSource("org/example", "test", "v2"), 2)
+    data = BenchmarkDataset(BenchmarkSource("org/example", "test", "v2"), 2)
     fetch.assert_called_once_with("org/example", repo_type="dataset", revision="v2", allow_patterns=["data/test-*.parquet"])
     assert len(data) == 2 and data[1]["name"] == "b.png"
     assert data.metadata["revision"] == tmp_path.name
@@ -57,7 +57,7 @@ def test_dataset_rejects_incomplete_or_malformed_shards(tmp_path, file):
     """
     write_shard(tmp_path, [make_image_pair()], file)
     with pytest.raises(ValueError, match="shard"):
-        BenchmarkDataset(DatasetSource(str(tmp_path)), 2)
+        BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)
 
 
 @pytest.mark.parametrize("name,count", [("Set5", 1), ("Set14", 13), ("Set5", 6), ("BSD100", 99)])
@@ -72,7 +72,8 @@ def test_benchmark_dataset_requires_expected_pair_count(tmp_path, name, count):
     root = Path(tmp_path, name)
     write_shard(root, [make_image_pair(f"{i}.png") for i in range(count)])
     with pytest.raises(ValueError, match="expected"):
-        BenchmarkDataset(DatasetSource(str(root)), 2)
+        source = next(src for src in load_config("srgan-x2").evaluation.benchmarks if src.name == name)
+        BenchmarkDataset(replace(source, dataset=str(root), revision=None), 2)
 
 
 @pytest.mark.parametrize(
@@ -97,7 +98,7 @@ def test_benchmark_dataset_rejects_invalid_pairs(tmp_path, changes, message):
     """
     write_shard(tmp_path, [make_image_pair() | changes])
     with pytest.raises(ValueError, match=message):
-        BenchmarkDataset(DatasetSource(str(tmp_path)), 2)[0]
+        BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)[0]
 
 
 def test_dataset_rejects_missing_columns_and_splits(tmp_path):
@@ -110,9 +111,21 @@ def test_dataset_rejects_missing_columns_and_splits(tmp_path):
     del row["degradation"]
     write_shard(tmp_path, [row])
     with pytest.raises(ValueError, match="degradation"):
-        BenchmarkDataset(DatasetSource(str(tmp_path)), 2)
+        BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)
     with pytest.raises(FileNotFoundError, match="train"):
-        BenchmarkDataset(DatasetSource(str(tmp_path), "train"), 2)
+        BenchmarkDataset(BenchmarkSource(str(tmp_path), "train"), 2)
+
+
+def test_benchmark_dataset_uses_recipe_constraints(tmp_path):
+    """Read real pairs and ignore any size suggested by the directory name.
+
+    Args:
+        tmp_path: Temporary local snapshot parent.
+    """
+    root = Path(tmp_path, "Set5")
+    write_shard(root, [make_image_pair() | {"degradation": "real"}])
+    source = BenchmarkSource(str(root), degradation="real", expected_count=1)
+    assert len(BenchmarkDataset(source, 2)) == 1
 
 
 def test_benchmark_dataset_rejects_duplicate_filenames(tmp_path):
@@ -123,7 +136,7 @@ def test_benchmark_dataset_rejects_duplicate_filenames(tmp_path):
     """
     write_shard(tmp_path, [make_image_pair("a.png"), make_image_pair("A.png")])
     with pytest.raises(ValueError, match="Duplicate"):
-        BenchmarkDataset(DatasetSource(str(tmp_path)), 2)
+        BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)
 
 
 def test_benchmark_dataset_reads_stored_pairs_at_requested_scale(tmp_path):
@@ -133,7 +146,7 @@ def test_benchmark_dataset_reads_stored_pairs_at_requested_scale(tmp_path):
         tmp_path (Path): Temporary directory for the Parquet snapshot.
     """
     write_shard(tmp_path, [make_image_pair(scale=2), make_image_pair(scale=4, value=255) | {"gt": encode_image(np.zeros((128, 160, 3), np.uint8))}])
-    data = BenchmarkDataset(DatasetSource(str(tmp_path)), 4)
+    data = BenchmarkDataset(BenchmarkSource(str(tmp_path)), 4)
     assert len(data) == 1
     assert data[0]["lr"].min() == 1 and data[0]["gt"].max() == 0
 
@@ -146,7 +159,7 @@ def test_dataset_rejects_image_directories(tmp_path):
     """
     Path(tmp_path, "example.png").write_bytes(make_image_pair()["lr"]["bytes"])
     with pytest.raises(FileNotFoundError, match="Parquet"):
-        BenchmarkDataset(DatasetSource(str(tmp_path)), 2)
+        BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)
 
 
 def test_training_dataset_requires_numbered_shards_and_accepts_new_sizes(tmp_path, monkeypatch, sample_config):

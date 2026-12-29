@@ -73,11 +73,14 @@ repositories each contain `data/test-00000-of-00001.parquet`. Use the repository
 
 ## Evaluate
 
+Use a built-in recipe name such as `srgan-x4` or pass the path to a custom YAML file.
+All six [recipes](srgan/configs/) ship with the Python package. The CLI and Python API use the same loader.
+
 ```shell
 python -m pip install -e ".[data]"
 srgan download srgan-x4
-srgan evaluate --config configs/srgan-x4.yaml
-srgan evaluate --config configs/srgan-x4.yaml --datasets BSD100 --output results/evaluation
+srgan evaluate --config srgan-x4
+srgan evaluate --config srgan-x4 --datasets BSD100 --output results/evaluation
 ```
 
 Each result includes the image count, PSNR and SSIM. The reported mean weights each benchmark equally.
@@ -113,7 +116,7 @@ up to full epochs at 305 batches per epoch on the pinned ImageNet split. See the
 
 ```shell
 python -m pip install -e ".[train]"
-srgan train --config configs/srresnet-x4.yaml
+srgan train --config srresnet-x4
 ```
 
 CUDA training automatically uses mixed precision, channels-last tensors, cuDNN tuning and fused Adam.
@@ -123,20 +126,20 @@ Adjust the numeric [loader and batch settings](docs/experiments.md#training-perf
 For two GPUs, launch one process per GPU. The default global batch of 16 gives each GPU eight patches.
 
 ```shell
-torchrun --standalone --nproc-per-node=2 --module srgan train --config configs/srresnet-x4.yaml --device cuda
+torchrun --standalone --nproc-per-node=2 --module srgan train --config srresnet-x4 --device cuda
 ```
 
 To fine-tune the SRResNet generator with the highest validation PSNR, replace `RUN` with the SRResNet run timestamp.
 
 ```shell
-srgan train --config configs/srgan-x4.yaml --initial-weights results/train/srresnet-x4/RUN/best.pt
+srgan train --config srgan-x4 --initial-weights results/train/srresnet-x4/RUN/best.pt
 ```
 
 You can also initialize from the published SRResNet generator. The recipe points to the path populated by the downloader.
 
 ```shell
 srgan download srresnet-x4
-srgan train --config configs/srgan-x4.yaml
+srgan train --config srgan-x4
 ```
 
 Each epoch scores the EMA generator (decay 0.999) on the stored full-image pairs in Set5, Set14 and BSD100.
@@ -180,7 +183,7 @@ result = predictor(image)
 from srgan import evaluate
 
 scores = evaluate(
-    "configs/srgan-x4.yaml",
+    "srgan-x4",
     datasets=["Set5", "Set14"],
     device="auto",
 )
@@ -202,7 +205,7 @@ from dataclasses import replace
 from srgan import load_config, train
 
 if __name__ == "__main__":
-    base = load_config("configs/srresnet-x4.yaml")
+    base = load_config("srresnet-x4")
     config = replace(base, train=replace(base.train, epochs=5), data=replace(base.data, batch_size=8))
     run_dir = train(config, device="auto", output="results/train")
 ```

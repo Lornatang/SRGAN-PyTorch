@@ -12,10 +12,12 @@
 # limitations under the License.
 # ==============================================================================
 import random
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
 from typing import cast
@@ -30,7 +32,7 @@ from torch.optim.lr_scheduler import MultiStepLR
 from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader, DistributedSampler
 
-from srgan.config import TRAIN_DIR, Config, load_config
+from srgan.config import TRAIN_DIR, Config, ModelConfig, load_config
 from srgan.data.dataset import TrainingDataset, build_training_data
 from srgan.losses.content_loss import ContentLoss
 from srgan.metrics.quality import EvaluationResult, load_lpips_model
@@ -40,6 +42,28 @@ from srgan.utils.image import downsample_image
 
 from .evaluator import evaluate_batches
 from .runtime import epoch_row, log_epoch_metrics, save_run_metadata, use_training_device
+
+
+def _build_generator(model: ModelConfig, resume: Path | None) -> Generator:
+    """Construct a fresh generator or initialize it from matching standalone weights.
+
+    Args:
+        model: Architecture and optional starting weights.
+        resume: Checkpoint supplying the parameters when resuming.
+
+    Returns:
+        Trainable generator with the configured architecture.
+
+    Raises:
+        ValueError: If the starting model has a different architecture.
+    """
+    architecture = {"scale": model.scale, "channels": model.channels, "blocks": model.blocks}
+    if resume or not model.initial_weights:
+        return Generator(**architecture)
+    generator = cast(Generator, load_weights(Path(model.initial_weights)))
+    if generator.architecture != architecture:
+        raise ValueError("Initial generator architecture does not match the recipe")
+    return generator.train()
 
 
 class Trainer:
@@ -84,13 +108,7 @@ class Trainer:
         self.stepped: set[Optimizer] = set()
         self.components: dict[str, nn.Module | Optimizer | MultiStepLR | torch.amp.GradScaler] = {"scaler": self.scaler}
         self.schedulers: list[MultiStepLR] = []
-        if model.initial_weights and not resume:
-            self.generator = cast(Generator, load_weights(Path(model.initial_weights)))
-            if self.generator.architecture != {"scale": model.scale, "channels": model.channels, "blocks": model.blocks}:
-                raise ValueError("Initial generator architecture does not match the recipe")
-            self.generator.train()
-        else:
-            self.generator = Generator(model.scale, model.channels, model.blocks)
+        self.generator = _build_generator(model, resume)
         self.g_optimizer, self.g_forward = self._register_model("generator", self.generator)
         self.ema = None
         if training.ema_decay is not None:
@@ -195,6 +213,22 @@ class Trainer:
         if self.cuda:
             lr = lr.contiguous(memory_format=torch.channels_last)
             gt = gt.contiguous(memory_format=torch.channels_last)
+        sr, losses = self._train_generator(lr, gt)
+        if self.discriminator is not None:
+            losses["discriminator"] = self._train_discriminator(gt, sr.detach())
+        self._finish_batch()
+        return {name: value.detach() for name, value in losses.items()}
+
+    def _train_generator(self, lr: torch.Tensor, gt: torch.Tensor) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Optimize the generator using the active reconstruction or adversarial objective.
+
+        Args:
+            lr: Low-resolution input batch.
+            gt: Matching high-resolution targets.
+
+        Returns:
+            Generated images and scalar loss terms.
+        """
         weights = self.config.loss
         discriminator = self.discriminator
         losses: dict[str, torch.Tensor] = {}
@@ -213,27 +247,38 @@ class Trainer:
                 losses["adversarial"] = weights.adversarial * F.binary_cross_entropy_with_logits(logits, torch.ones_like(logits))
                 losses["generator"] = losses["content"] + losses["adversarial"]
         self._step_optimizer(losses["generator"], self.g_optimizer)
+        return sr, losses
 
-        if discriminator is not None:
-            assert self.d_optimizer is not None and self.d_forward is not None
-            discriminator.train().requires_grad_(True)
-            with torch.autocast(self.device.type, enabled=self.cuda):
-                real, fake = self.d_forward(gt, sr.detach()).chunk(2)
-                real_loss = F.binary_cross_entropy_with_logits(real, torch.ones_like(real))
-                fake_loss = F.binary_cross_entropy_with_logits(fake, torch.zeros_like(fake))
-                losses["discriminator"] = real_loss + fake_loss
-            self._step_optimizer(losses["discriminator"], self.d_optimizer)
+    def _train_discriminator(self, gt: torch.Tensor, fake: torch.Tensor) -> torch.Tensor:
+        """Optimize the classifier on real and detached generated images.
 
-        self._finish_batch()
-        return {name: value.detach() for name, value in losses.items()}
+        Args:
+            gt: Real high-resolution patches.
+            fake: Detached predictions from the generator update.
 
-    def _save_epoch(self, run: Path, metrics: EvaluationResult, executor: ThreadPoolExecutor) -> Future[None] | None:
+        Returns:
+            Sum of real and fake classification losses.
+        """
+        assert self.discriminator is not None and self.d_optimizer is not None and self.d_forward is not None
+        self.discriminator.train().requires_grad_(True)
+        with torch.autocast(self.device.type, enabled=self.cuda):
+            real_logits, fake_logits = self.d_forward(gt, fake).chunk(2)
+            real_loss = F.binary_cross_entropy_with_logits(real_logits, torch.ones_like(real_logits))
+            fake_loss = F.binary_cross_entropy_with_logits(fake_logits, torch.zeros_like(fake_logits))
+            loss = real_loss + fake_loss
+        self._step_optimizer(loss, self.d_optimizer)
+        return loss
+
+    def _save_epoch(
+        self, run: Path, metrics: EvaluationResult, executor: ThreadPoolExecutor, report: Callable[[dict], None] | None = None
+    ) -> Future[None] | None:
         """Record common validation results and publish the epoch's artifacts.
 
         Args:
             run (Path): Experiment directory for portable weights and the full checkpoint.
             metrics: Scores and counts for all benchmarks and their equal-weight means.
             executor (ThreadPoolExecutor): Single background checkpoint writer.
+            report: Log one row after the checkpoint is durable.
 
         Returns:
             Future[None] | None: Write to await on rank zero before saving another epoch.
@@ -242,8 +287,75 @@ class Trainer:
         if self.primary:
             self.records.rows.append(epoch_row(self.progress, metrics))
         return save_checkpoint(
-            Path(run, "last.pt"), self.progress, self.components, self.settings, executor=executor, records=self.records, improved=improved
+            Path(run, "last.pt"),
+            self.progress,
+            self.components,
+            self.settings,
+            executor=executor,
+            records=self.records,
+            improved=improved,
+            report=report,
         )
+
+    def train_epoch(self, training: DataLoader, log: Callable[[str, float, int], None] | None) -> None:
+        """Train one shuffled epoch and advance schedulers with accepted updates.
+
+        Args:
+            training: Rank-local batches of high-resolution patches.
+            log: Scalar logger on the primary rank.
+
+        Raises:
+            RuntimeError: If the generator did not complete an update.
+        """
+        cfg = self.config.train
+        epoch = self.progress.epoch
+        cast(DistributedSampler, training.sampler).set_epoch(epoch)
+        cast(TrainingDataset, training.dataset).epoch.fill_(epoch)
+        self.stepped.clear()
+        self.generator.train()
+        if self.cuda:
+            torch.backends.cudnn.benchmark = True
+        for index, batch in enumerate(training):
+            gt = batch["gt"].to(self.device, non_blocking=True).float().div_(255)
+            lr = downsample_image(gt, self.config.model.scale)
+            losses = self.train_batch(lr, gt)
+            if self.progress.step == 1 or self.progress.step % cfg.log_interval == 0:
+                values = torch.stack(list(losses.values()))
+                if self.world_size > 1:
+                    dist.all_reduce(values)
+                    values.div_(self.world_size)
+                if log is not None:
+                    scalars = dict(zip(losses, values.tolist(), strict=True))
+                    for name, value in scalars.items():
+                        log(f"train/{name}", value, self.progress.step)
+                    print(f"Epoch {epoch + 1}/{cfg.epochs} batch {index + 1}/{len(training)} loss {scalars['generator']:.6f}")
+        if self.g_optimizer not in self.stepped:
+            raise RuntimeError("No generator updates completed in this epoch")
+        for scheduler in self.schedulers:
+            if scheduler.optimizer in self.stepped:
+                scheduler.step()
+
+    def _validate(self, validation: dict[str, list[dict]]) -> EvaluationResult:
+        """Synchronize exported buffers and score all validation shards.
+
+        Args:
+            validation: Local benchmark batches indexed by dataset name.
+
+        Returns:
+            Global scores after reducing distributed totals.
+        """
+        # Avoid tuning cuDNN for each benchmark image shape.
+        if self.cuda:
+            torch.backends.cudnn.benchmark = False
+        # Local BatchNorm updates can differ. All shards must score the same exported network.
+        if self.world_size > 1:
+            for network in (self.generator, self.discriminator, self.ema):
+                if network is None:
+                    continue
+                for buffer in network.buffers():
+                    if buffer.device.type == self.device.type:
+                        dist.broadcast(buffer, src=0)
+        return evaluate_batches(self.exported, validation, self.config, self.device, perceptual=self.perceptual, distributed=self.world_size > 1)
 
     def train_epochs(self, training: DataLoader, validation: dict[str, list[dict]], run: Path) -> None:
         """Train through the target epoch and export the final networks.
@@ -260,8 +372,7 @@ class Trainer:
         with ExitStack() as stack:
             if self.cuda:
                 stack.callback(setattr, torch.backends.cudnn, "benchmark", torch.backends.cudnn.benchmark)
-            writer = training_writer = None
-            executor = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="srgan-save"))
+            report = training_writer = None
             if self.primary:
                 from torch.utils.tensorboard import SummaryWriter
 
@@ -269,58 +380,19 @@ class Trainer:
                 logs = Path(run, "tensorboard")
                 training_writer = stack.enter_context(SummaryWriter(str(Path(logs, "train")), purge_step=self.progress.step + 1))
                 writer = stack.enter_context(SummaryWriter(str(logs), purge_step=self.progress.epoch or None))
+                report = partial(log_epoch_metrics, add_scalar=writer.add_scalar)
                 if self.records.rows:
-                    log_epoch_metrics(self.records.rows[-1], writer.add_scalar)
+                    report(self.records.rows[-1])
+            executor = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="srgan-save"))
             pending = None
             while self.progress.epoch < cfg.epochs:
-                epoch = self.progress.epoch
-                cast(DistributedSampler, training.sampler).set_epoch(epoch)
-                cast(TrainingDataset, training.dataset).epoch.fill_(epoch)
-                self.stepped.clear()
-                self.generator.train()
-                if self.cuda:
-                    torch.backends.cudnn.benchmark = True
-                for index, batch in enumerate(training):
-                    gt = batch["gt"].to(self.device, non_blocking=True).float().div_(255)
-                    lr = downsample_image(gt, self.config.model.scale)
-                    losses = self.train_batch(lr, gt)
-                    if self.progress.step == 1 or self.progress.step % cfg.log_interval == 0:
-                        values = torch.stack(list(losses.values()))
-                        if self.world_size > 1:
-                            dist.all_reduce(values)
-                            values.div_(self.world_size)
-                        if training_writer is not None:
-                            scalars = dict(zip(losses, values.tolist(), strict=True))
-                            for name, value in scalars.items():
-                                training_writer.add_scalar(f"train/{name}", value, self.progress.step)
-                            print(f"Epoch {epoch + 1}/{cfg.epochs} batch {index + 1}/{len(training)} loss {scalars['generator']:.6f}")
-                if self.g_optimizer not in self.stepped:
-                    raise RuntimeError("No generator updates completed in this epoch")
-                for scheduler in self.schedulers:
-                    if scheduler.optimizer in self.stepped:
-                        scheduler.step()
-
-                # Avoid tuning cuDNN for each benchmark image shape.
-                if self.cuda:
-                    torch.backends.cudnn.benchmark = False
-                # Local BatchNorm updates can differ. All shards must score the same exported network.
-                if self.world_size > 1:
-                    for network in (self.generator, self.discriminator, self.ema):
-                        if network is None:
-                            continue
-                        for buffer in network.buffers():
-                            if buffer.device.type == self.device.type:
-                                dist.broadcast(buffer, src=0)
-                metrics = evaluate_batches(
-                    self.exported, validation, self.config, self.device, perceptual=self.perceptual, distributed=self.world_size > 1
-                )
-                if pending is not None and writer is not None:
+                self.train_epoch(training, training_writer.add_scalar if training_writer else None)
+                metrics = self._validate(validation)
+                if pending is not None:
                     pending.result()
-                    log_epoch_metrics(self.records.rows[-1], writer.add_scalar)
-                pending = self._save_epoch(run, metrics, executor)
-            if pending is not None and writer is not None:
+                pending = self._save_epoch(run, metrics, executor, report)
+            if pending is not None:
                 pending.result()
-                log_epoch_metrics(self.records.rows[-1], writer.add_scalar)
         if self.primary:
             save_weights(Path(run, "generator.pt"), self.exported)
             if self.discriminator is not None:

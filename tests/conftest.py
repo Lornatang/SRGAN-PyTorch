@@ -19,7 +19,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from srgan.config import Config, DataConfig, DatasetSource, EvaluationConfig, ModelConfig, OptimizerConfig, TrainingConfig
+from srgan.config import BenchmarkSource, Config, DataConfig, DatasetSource, EvaluationConfig, ModelConfig, OptimizerConfig, TrainingConfig
 
 
 def encode_image(image):
@@ -94,5 +94,5 @@ def sample_config(tmp_path):
         data=DataConfig(train=DatasetSource(str(originals), "validation"), workers=0, batch_size=2),
         train=TrainingConfig(epochs=1),
         optimizer=OptimizerConfig(milestones=(1,)),
-        evaluation=EvaluationConfig(benchmarks=(DatasetSource(str(benchmark_a)), DatasetSource(str(benchmark_b)))),
+        evaluation=EvaluationConfig(benchmarks=(BenchmarkSource(str(benchmark_a)), BenchmarkSource(str(benchmark_b)))),
     )

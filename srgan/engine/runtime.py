@@ -116,7 +116,7 @@ def save_run_metadata(run: Path, config: Config, device: torch.device, metadata:
     if Path(root, ".git").exists():
         try:
             environment["commit"] = subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], text=True, cwd=root, timeout=5, stderr=subprocess.DEVNULL
+                ["git", "rev-parse", "HEAD"], text=True, cwd=root, env=os.environ.copy(), timeout=5, stderr=subprocess.DEVNULL
             ).strip()
         except (OSError, subprocess.SubprocessError):
             environment["commit"] = None

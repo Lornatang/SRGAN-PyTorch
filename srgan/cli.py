@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> None:
     for command in (training, evaluation, prediction):
         command.add_argument("--device", default="auto", help="auto, cpu or a CUDA device such as cuda:0")
     for command in (training, evaluation):
-        command.add_argument("--config", type=Path, required=True, help="YAML recipe")
+        command.add_argument("--config", type=Path, required=True, help="Built-in recipe name (e.g. srgan-x4) or YAML path")
     start = training.add_mutually_exclusive_group()
     start.add_argument("--resume", type=Path, help="Continue a run from last.pt")
     start.add_argument("--initial-weights", type=Path, help="Start SRGAN from an SRResNet generator.pt")
