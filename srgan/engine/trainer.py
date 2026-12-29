@@ -130,10 +130,12 @@ class Trainer:
             if self.compiled:
                 self.content.compile()
         self.perceptual = load_lpips_model(device) if config.evaluation.selection_metric == "lpips" else None
-        self.records = TrainingRecords()
-        self.progress = load_checkpoint(resume, self.components, self.settings, records=self.records) if resume else TrainingProgress()
-        if resume and self.primary:
-            self.records.publish(resume.parent, config.evaluation.selection_metric)
+        if resume:
+            self.progress, self.records = load_checkpoint(resume, self.components, self.settings)
+            if self.primary:
+                self.records.publish(resume.parent, config.evaluation.selection_metric)
+        else:
+            self.progress, self.records = TrainingProgress(), TrainingRecords()
 
     def _register_model(self, name: str, model: Generator | Discriminator) -> tuple[Adam, nn.Module]:
         """Prepare a trainable network and register its checkpoint state.

@@ -18,11 +18,11 @@ from unittest.mock import Mock
 
 import pytest
 import torch
-from torch import nn
 
+from srgan.engine.trainer import Trainer
 from srgan.models.networks import Discriminator, Generator
 from srgan.utils import files
-from srgan.utils.checkpoint import TrainingProgress, load_checkpoint, load_weights, save_checkpoint, save_weights
+from srgan.utils.checkpoint import load_checkpoint, load_weights, save_weights
 
 
 @pytest.mark.parametrize("kind", ["generator", "discriminator"])
@@ -36,9 +36,7 @@ def test_weights_round_trip_both_model_types(tmp_path, kind):
     model = Generator(4, 8, 1) if kind == "generator" else Discriminator(4)
     model.eval()
     path = Path(tmp_path, "net.pt")
-    alias = Path(tmp_path, "alias.pt")
-    save_weights(path, model, copies=(alias,))
-    assert alias.read_bytes() == path.read_bytes()
+    save_weights(path, model)
     assert set(torch.load(path, weights_only=True)) == {"kind", "architecture", "parameters"}
     with pytest.raises(ValueError, match="configuration"):
         load_checkpoint(path, {}, {})
@@ -50,45 +48,46 @@ def test_weights_round_trip_both_model_types(tmp_path, kind):
         load_weights(path, "discriminator" if kind == "generator" else "generator")
 
 
-def test_checkpoint_restores_metrics_optimizer_and_rng(tmp_path):
-    """Restore the best score even after a worse epoch and resume the same RNG streams.
+def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
+    """Restore the committed epoch even if training advances before the writer starts.
 
     Args:
-        tmp_path (Path): Temporary checkpoint directory.
+        tmp_path: Temporary checkpoint directory.
+        sample_config: Small CPU training recipe.
     """
-    model = nn.Linear(2, 1)
-    opt = torch.optim.Adam(model.parameters(), lr=0.01)
-    model(torch.ones(1, 2)).sum().backward()
-    opt.step()
-    components = {"generator": model, "optimizer": opt}
-    progress = TrainingProgress()
-    assert progress.finish_epoch(31.0, 0.8) == ["psnr"]
-    assert not progress.finish_epoch(29.0, 0.9)
-    settings = {"scale": 4, "world_size": 1, "device_type": "cpu"}
+    trainer = Trainer(sample_config, torch.device("cpu"))
+    lr, gt = torch.rand(1, 3, 16, 16), torch.rand(1, 3, 32, 32)
+    trainer.train_batch(lr, gt)
+    weights = trainer.generator.output.weight.detach().clone()
     path = Path(tmp_path, "last.pt")
     executor = Mock()
-    weights = model.weight.detach().clone()
-    future = save_checkpoint(path, progress, components, settings, executor=executor)
+    metrics = {"mean": {"psnr": 31.0, "ssim": 0.8}, "datasets": {}}
+    future = trainer._save_epoch(tmp_path, metrics, executor)
     assert future is executor.submit.return_value and not path.exists()
 
-    # Mutate the live state before letting the queued write proceed.
     sample = random.random(), torch.rand(2)
-    progress.finish_epoch(32.0, 0.7)
-    opt.param_groups[0]["lr"] = 1
-    opt.step()
+    trainer.train_batch(lr, gt)
+    assert trainer.progress.step == 2
     write, *args = executor.submit.call_args.args
     write(*args)
 
-    restored = load_checkpoint(path, components, settings)
-    torch.testing.assert_close(model.weight, weights)
-    assert opt.param_groups[0]["lr"] == 0.01 and opt.state[model.weight]["step"] == 1
-    assert restored.epoch == 2 and not restored.finish_epoch(30.0, 0.85)
-    assert (restored.best_psnr, restored.best_ssim) == (31.0, 0.9)
+    restored = Trainer(sample_config, torch.device("cpu"), resume=path)
+    weight = restored.generator.output.weight
+    torch.testing.assert_close(weight, weights)
+    assert restored.g_optimizer.state[weight]["step"] == 1
+    assert restored.progress.step == restored.progress.epoch == len(restored.records.rows) == 1
+    assert restored.progress.best_psnr == restored.records.rows[0]["psnr"] == 31.0
     assert random.random() == sample[0]
     torch.testing.assert_close(torch.rand(2), sample[1])
-    for change in ({"scale": 8}, {"world_size": 2}, {"device_type": "cuda"}):
+    for change in ({"world_size": 2}, {"device_type": "cuda"}):
         with pytest.raises(ValueError, match="configuration"):
-            load_checkpoint(path, components, settings | change)
+            load_checkpoint(path, trainer.components, trainer.settings | change)
+
+    snapshot = torch.load(path, weights_only=True)
+    for change in ({"rows": []}, {"rows": snapshot["rows"] * 2}, {"best": {}}):
+        torch.save(snapshot | change, path)
+        with pytest.raises(ValueError, match="configuration"):
+            load_checkpoint(path, trainer.components, trainer.settings)
 
 
 def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):

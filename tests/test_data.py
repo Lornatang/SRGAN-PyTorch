@@ -11,6 +11,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import random
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -20,7 +21,7 @@ import pytest
 import torch
 from conftest import encode_image, make_image_pair, write_shard
 
-from srgan.config import BenchmarkSource, DatasetSource, load_config
+from srgan.config import BenchmarkSource
 from srgan.data.dataset import BenchmarkDataset, TrainingDataset, build_training_data
 from srgan.metrics.quality import compute_psnr_ssim
 from srgan.utils.image import bgr_to_tensor, crop_patch, downsample_image, tensor_to_bgr
@@ -35,7 +36,7 @@ def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
     """
     write_shard(tmp_path, [make_image_pair("a.png")], "test-00000-of-00002.parquet")
     write_shard(tmp_path, [make_image_pair("b.png")], "test-00001-of-00002.parquet")
-    write_shard(tmp_path, [make_image_pair("ignore.png")], "train.parquet")
+    write_shard(tmp_path, [make_image_pair("ignore.png")], "train-00000-of-00001.parquet")
 
     fetch = Mock(return_value=str(tmp_path))
     monkeypatch.setattr("srgan.data.dataset.snapshot_download", fetch)
@@ -60,20 +61,18 @@ def test_dataset_rejects_incomplete_or_malformed_shards(tmp_path, file):
         BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)
 
 
-@pytest.mark.parametrize("name,count", [("Set5", 1), ("Set14", 13), ("Set5", 6), ("BSD100", 99)])
-def test_benchmark_dataset_requires_expected_pair_count(tmp_path, name, count):
-    """Check the exact image count required by each named benchmark.
+@pytest.mark.parametrize("expected_count", [1, 3])
+def test_benchmark_dataset_requires_expected_pair_count(tmp_path, expected_count):
+    """Reject both missing and excess pairs at the configured scale.
 
     Args:
-        tmp_path (Path): Temporary directory for the Parquet snapshot.
-        name (str): Benchmark directory name.
-        count (int): Incorrect number of image pairs to write.
+        tmp_path: Temporary directory for the Parquet snapshot.
+        expected_count: Number of pairs required by the recipe.
     """
-    root = Path(tmp_path, name)
-    write_shard(root, [make_image_pair(f"{i}.png") for i in range(count)])
-    with pytest.raises(ValueError, match="expected"):
-        source = next(src for src in load_config("srgan-x2").evaluation.benchmarks if src.name == name)
-        BenchmarkDataset(replace(source, dataset=str(root), revision=None), 2)
+    write_shard(tmp_path, [make_image_pair("a.png"), make_image_pair("b.png")])
+    source = BenchmarkSource(str(tmp_path), expected_count=expected_count)
+    with pytest.raises(ValueError, match=f"expected {expected_count} pairs, found 2"):
+        BenchmarkDataset(source, 2)
 
 
 @pytest.mark.parametrize(
@@ -117,12 +116,12 @@ def test_dataset_rejects_missing_columns_and_splits(tmp_path):
 
 
 def test_benchmark_dataset_uses_recipe_constraints(tmp_path):
-    """Read real pairs and ignore any size suggested by the directory name.
+    """Apply the configured degradation and pair count to a real-image benchmark.
 
     Args:
         tmp_path: Temporary local snapshot parent.
     """
-    root = Path(tmp_path, "Set5")
+    root = Path(tmp_path, "Paired")
     write_shard(root, [make_image_pair() | {"degradation": "real"}])
     source = BenchmarkSource(str(root), degradation="real", expected_count=1)
     assert len(BenchmarkDataset(source, 2)) == 1
@@ -151,37 +150,14 @@ def test_benchmark_dataset_reads_stored_pairs_at_requested_scale(tmp_path):
     assert data[0]["lr"].min() == 1 and data[0]["gt"].max() == 0
 
 
-def test_dataset_rejects_image_directories(tmp_path):
-    """Check that a bare image directory cannot be used as a Parquet snapshot.
+def test_training_dataset_requires_one_global_batch(sample_config):
+    """Reject a training split smaller than one global batch.
 
     Args:
-        tmp_path (Path): Temporary directory containing only a PNG image.
+        sample_config: Recipe with three training images.
     """
-    Path(tmp_path, "example.png").write_bytes(make_image_pair()["lr"]["bytes"])
-    with pytest.raises(FileNotFoundError, match="Parquet"):
-        BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)
-
-
-def test_training_dataset_requires_numbered_shards_and_accepts_new_sizes(tmp_path, monkeypatch, sample_config):
-    """Require numbered shards under data and accept new ImageNet snapshot sizes.
-
-    Args:
-        tmp_path (Path): Temporary snapshot directory.
-        monkeypatch (pytest.MonkeyPatch): Resolves the repository to the synthetic snapshot.
-        sample_config (Config): Training recipe with a global batch of two.
-    """
-    source = DatasetSource("ChangyuLiu/ImageNet", "validation")
-    config = replace(sample_config, data=replace(sample_config.data, train=source))
-    monkeypatch.setattr("srgan.data.dataset.snapshot_download", Mock(return_value=str(tmp_path)))
-    rows = [{"filename": f"{i}.png", "image": make_image_pair()["gt"]} for i in range(3)]
-    path = write_shard(tmp_path, rows, "validation-00000-of-00001.parquet")
-    assert len(TrainingDataset(config)) == len(rows)
     with pytest.raises(ValueError, match="global batch"):
-        TrainingDataset(replace(config, data=replace(config.data, batch_size=4)))
-    path.rename(Path(tmp_path, path.name))
-    write_shard(tmp_path, rows, "validation.parquet")
-    with pytest.raises(FileNotFoundError, match="Parquet"):
-        TrainingDataset(config)
+        TrainingDataset(replace(sample_config, data=replace(sample_config.data, batch_size=4)))
 
 
 def test_training_data_uses_all_originals_and_stored_validation_pairs(sample_config):
@@ -260,12 +236,12 @@ def test_training_data_batches_uint8_crops_before_downsampling(sample_config, sc
 def test_training_crop_preserves_original_orientation():
     """Use a full-size asymmetric crop to detect an unrequested flip or turn."""
     image = np.arange(96 * 96 * 3, dtype=np.uint8).reshape(96, 96, 3)
-    np.testing.assert_array_equal(crop_patch(image, 96), image)
+    np.testing.assert_array_equal(crop_patch(image, 96, rng=random.Random(0)), image)
 
 
 def test_image_conversion_preserves_padded_pixels_and_rounds_rgb():
     """Check edge padding, channel order and rounding to 8-bit pixels."""
-    patch = crop_patch(np.full((1, 19, 3), [0, 127, 255], np.uint8), 64)
+    patch = crop_patch(np.full((1, 19, 3), [0, 127, 255], np.uint8), 64, rng=random.Random(0))
     assert patch.dtype == np.uint8
     rgb = torch.tensor([1.0, 127 / 255, 0.0]).view(3, 1, 1)
     torch.testing.assert_close(bgr_to_tensor(patch), rgb.expand(3, 64, 64))

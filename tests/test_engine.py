@@ -199,18 +199,32 @@ def test_resume_repairs_interrupted_epoch(sample_config, tmp_path, monkeypatch):
         tmp_path: Isolated training output.
         monkeypatch: Simulates a failed second checkpoint write.
     """
-    from srgan.utils import checkpoint
-
     run = train(sample_config, device="cpu", output=tmp_path)
     best = Path(run, "best.pt")
-    original = best.read_bytes()
+    original = load_weights(best).state_dict()
     path = Path(run, "last.pt")
+    committed = path.read_bytes()
     extended = replace(sample_config, train=replace(sample_config.train, epochs=2))
+    save = torch.save
+
+    def fail_checkpoint(payload, destination):
+        """Simulate a partial write only when saving the full training state.
+
+        Args:
+            payload: Training checkpoint or portable network.
+            destination: Staged output file.
+        """
+        if "progress" in payload:
+            destination.write_bytes(b"incomplete")
+            raise OSError("disk full")
+        save(payload, destination)
+
     with monkeypatch.context() as patch:
-        patch.setattr(checkpoint, "_save_payload", Mock(side_effect=OSError("disk full")))
+        patch.setattr(torch, "save", fail_checkpoint)
         with pytest.raises(OSError, match="disk full"):
             train(extended, device="cpu", resume=path)
-    assert best.read_bytes() == original
+    assert path.read_bytes() == committed
+    torch.testing.assert_close(load_weights(best).state_dict(), original, rtol=0, atol=0)
     csv_path = Path(run, "metrics.csv")
     assert len(csv_path.read_text().splitlines()) == 2
     assert torch.load(path, weights_only=True)["progress"]["epoch"] == 1

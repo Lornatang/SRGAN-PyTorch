@@ -73,13 +73,13 @@ def save_image(path: Path, bgr: np.ndarray) -> None:
         raise OSError(f"Cannot write image: {path}")
 
 
-def crop_patch(image: np.ndarray, size: int, *, rng: random.Random | None = None) -> np.ndarray:
+def crop_patch(image: np.ndarray, size: int, *, rng: random.Random) -> np.ndarray:
     """Extract a random training patch.
 
     Args:
         image (np.ndarray): Decoded uint8 BGR image in HWC layout.
         size (int): Training patch side in pixels.
-        rng (random.Random | None, optional): Sample-specific random stream for training.
+        rng (random.Random): Sample-specific random stream for training.
 
     Returns:
         np.ndarray: Square BGR crop with replicated edge padding as needed.
@@ -87,8 +87,6 @@ def crop_patch(image: np.ndarray, size: int, *, rng: random.Random | None = None
     height, width = image.shape[:2]
     if min(height, width) < size:
         image = cv2.copyMakeBorder(image, 0, max(0, size - height), 0, max(0, size - width), cv2.BORDER_REPLICATE)
-    if rng is None:
-        rng = random.Random()
     top = rng.randint(0, image.shape[0] - size)
     left = rng.randint(0, image.shape[1] - size)
     return image[top : top + size, left : left + size]

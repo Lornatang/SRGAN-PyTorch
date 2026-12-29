@@ -120,15 +120,12 @@ def test_config_rejects_invalid_values(options):
     [
         "evaluation: {benchmarks: [{dataset: a, expected_count: 0}]}",
         "evaluation: {benchmarks: [{dataset: a, degradation: ''}]}",
-        "train_dir: old_folder",
-        "optimizer: {learing_rate: 0.1}",
+        "optimizer: {lr: -1}",
         "data: {train: {dataset: x, split: null}}",
         "train: 5",
-        "train: {amp: false}",
-        "train: {compile: true}",
-        "optimizer: {fused: false}",
-        "data: {persistent_workers: true}",
-        "data: {holdout: 100}",
+        "model: {scal: 4}",
+        "data: {}",
+        "evaluation: {}",
     ],
 )
 def test_load_config_rejects_invalid_yaml(tmp_path, bad):

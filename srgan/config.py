@@ -298,12 +298,10 @@ def load_config(path: Config | str | Path) -> Config:
     if not isinstance(values, dict):
         raise ValueError(f"Expected YAML mapping in {path}")
     try:
-        data = values.pop("data", {})
-        if "train" in data:
-            data["train"] = DatasetSource(**data["train"])
-        evaluation = values.pop("evaluation", {})
-        if "benchmarks" in evaluation:
-            evaluation["benchmarks"] = tuple(BenchmarkSource(**item) for item in evaluation["benchmarks"])
+        data = values.pop("data")
+        data["train"] = DatasetSource(**data["train"])
+        evaluation = values.pop("evaluation")
+        evaluation["benchmarks"] = tuple(BenchmarkSource(**item) for item in evaluation["benchmarks"])
         optimizer = values.pop("optimizer", {})
         if "milestones" in optimizer:
             optimizer["milestones"] = tuple(optimizer["milestones"])
@@ -316,5 +314,5 @@ def load_config(path: Config | str | Path) -> Config:
             evaluation=EvaluationConfig(**evaluation),
             **values,
         )
-    except (ValueError, TypeError) as error:
+    except (KeyError, ValueError, TypeError) as error:
         raise ValueError(f"Invalid recipe {path}: {error}") from error
