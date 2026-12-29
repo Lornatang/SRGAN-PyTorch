@@ -27,8 +27,8 @@ import torch.distributed as dist
 import yaml
 
 from srgan.config import Config
-from srgan.metrics.quality import Evaluation
-from srgan.utils.checkpoint import Progress
+from srgan.metrics.quality import EvaluationResult
+from srgan.utils.checkpoint import TrainingProgress
 
 
 def resolve_device(name: str) -> torch.device:
@@ -55,7 +55,7 @@ def resolve_device(name: str) -> torch.device:
 
 
 @contextmanager
-def training_device(name: str) -> Iterator[torch.device]:
+def use_training_device(name: str) -> Iterator[torch.device]:
     """Select a local device and own only process groups started here.
 
     Args:
@@ -87,7 +87,7 @@ def training_device(name: str) -> Iterator[torch.device]:
                 dist.destroy_process_group()
 
 
-def record_run(run: Path, config: Config, device: torch.device, metadata: dict, backend: str) -> None:
+def save_run_metadata(run: Path, config: Config, device: torch.device, metadata: dict, backend: str) -> None:
     """Write the resolved recipe, runtime environment and data provenance.
 
     Args:
@@ -121,13 +121,13 @@ def record_run(run: Path, config: Config, device: torch.device, metadata: dict, 
     Path(run, "config.yaml").write_text(yaml.safe_dump(asdict(config), sort_keys=False), encoding="utf-8")
 
 
-def record_epoch(run: Path, progress: Progress, evaluation: Evaluation, add_scalar: Callable[[str, float, int], None]) -> None:
+def log_epoch_metrics(run: Path, progress: TrainingProgress, evaluation: EvaluationResult, add_scalar: Callable[[str, float, int], None]) -> None:
     """Report the same validation scores to the console, TensorBoard and CSV.
 
     Args:
         run (Path): Experiment directory.
-        progress (Progress): Completed epoch, dataset averages and running best scores.
-        evaluation (Evaluation): Per-dataset scores and their equally weighted means.
+        progress (TrainingProgress): Completed epoch, dataset averages and running best scores.
+        evaluation (EvaluationResult): Per-dataset scores and their equally weighted means.
         add_scalar (Callable): Log a metric tag, its value and the completed epoch.
     """
     row = asdict(progress)

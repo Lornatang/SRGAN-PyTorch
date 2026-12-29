@@ -21,17 +21,17 @@ import torch.distributed as dist
 from torch import nn
 from torch.utils.data import DataLoader
 
-from srgan.config import PRETRAINED_DIR, Config, Source, load_config
-from srgan.data.dataset import PairedDataset
-from srgan.metrics.quality import Evaluation, image_quality, load_lpips
+from srgan.config import PRETRAINED_DIR, Config, DatasetSource, load_config
+from srgan.data.dataset import BenchmarkDataset
+from srgan.metrics.quality import EvaluationResult, compute_psnr_ssim, load_lpips_model
 from srgan.utils.checkpoint import load_weights
-from srgan.utils.image import to_bgr, write_image
+from srgan.utils.image import save_image, tensor_to_bgr
 
 from .runtime import resolve_device
 
 
 @torch.inference_mode()
-def score(
+def evaluate_batches(
     model: nn.Module,
     loaders: Mapping[str, Iterable[dict]],
     config: Config,
@@ -39,7 +39,7 @@ def score(
     output: Path | None = None,
     perceptual: nn.Module | None = None,
     distributed: bool = False,
-) -> Evaluation:
+) -> EvaluationResult:
     """Measure image quality for a generator in evaluation mode.
 
     Each dataset contributes equally to the overall mean, regardless of its
@@ -56,7 +56,7 @@ def score(
         distributed (bool, optional): Sum holdout scores and counts across disjoint rank partitions.
 
     Returns:
-        Evaluation: Per-dataset counts and scores plus the mean of each metric.
+        EvaluationResult: Per-dataset counts and scores plus the mean of each metric.
 
     Raises:
         ValueError: If a loader is empty, a score is non-finite or a pair is invalid.
@@ -73,7 +73,7 @@ def score(
             if device.type == "cuda":
                 lr = lr.contiguous(memory_format=torch.channels_last)
             sr = model(lr).clamp(0, 1)
-            scores = list(image_quality(sr, gt, config.model.scale, config.evaluation.y_only))
+            scores = list(compute_psnr_ssim(sr, gt, config.model.scale, config.evaluation.y_only))
             if perceptual is not None:
                 # LPIPS needs the full RGB image, independent of the luminance metric protocol.
                 scores.append(perceptual(sr * 2 - 1, gt * 2 - 1).flatten())
@@ -81,7 +81,7 @@ def score(
             count += len(sr)
             if output:
                 for filename, image in zip(batch["name"], sr, strict=True):
-                    write_image(Path(output, name, filename), to_bgr(image))
+                    save_image(Path(output, name, filename), tensor_to_bgr(image))
         totals[-1] = count
         if distributed:
             dist.all_reduce(totals)
@@ -102,7 +102,7 @@ def evaluate(
     *,
     datasets: list[str] | None = None,
     lpips: bool = False,
-) -> Evaluation:
+) -> EvaluationResult:
     """Evaluate a standalone generator on stored benchmark pairs.
 
     Args:
@@ -117,7 +117,7 @@ def evaluate(
         lpips (bool, optional): Include the full-image RGB LPIPS distance.
 
     Returns:
-        Evaluation: Image counts, quality scores and equally weighted benchmark means.
+        EvaluationResult: Image counts, quality scores and equally weighted benchmark means.
 
     Raises:
         FileNotFoundError: If the requested weights or local split cannot be found.
@@ -128,7 +128,7 @@ def evaluate(
     if datasets is not None:
         sources = {src.name: src for src in cfg.evaluation.benchmarks}
         sources.update({src.dataset: src for src in cfg.evaluation.benchmarks})
-        selected = tuple(sources.get(name) or Source(name) for name in datasets)
+        selected = tuple(sources.get(name) or DatasetSource(name) for name in datasets)
         cfg = replace(cfg, evaluation=replace(cfg.evaluation, benchmarks=selected))
     target = resolve_device(device)
     model = load_weights(Path(weights) if weights else Path(PRETRAINED_DIR, f"{cfg.name}.pt"))
@@ -136,5 +136,5 @@ def evaluate(
         raise ValueError("Generator and evaluation scale differ")
     if target.type == "cuda":
         model = model.to(memory_format=torch.channels_last)
-    loaders = {src.name: DataLoader(PairedDataset(src, cfg.model.scale), batch_size=1) for src in cfg.evaluation.benchmarks}
-    return score(model.to(target), loaders, cfg, target, Path(output) if output else None, load_lpips(target) if lpips else None)
+    loaders = {src.name: DataLoader(BenchmarkDataset(src, cfg.model.scale), batch_size=1) for src in cfg.evaluation.benchmarks}
+    return evaluate_batches(model.to(target), loaders, cfg, target, Path(output) if output else None, load_lpips_model(target) if lpips else None)

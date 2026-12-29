@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 
-def to_tensor(bgr: np.ndarray | Path, *, normalize: bool = True) -> torch.Tensor:
+def bgr_to_tensor(bgr: np.ndarray | Path, *, normalize: bool = True) -> torch.Tensor:
     """Convert a BGR array or image file to a CHW RGB tensor.
 
     Args:
@@ -45,7 +45,7 @@ def to_tensor(bgr: np.ndarray | Path, *, normalize: bool = True) -> torch.Tensor
     return rgb.float().div_(255) if normalize else rgb
 
 
-def to_bgr(image: torch.Tensor) -> np.ndarray:
+def tensor_to_bgr(image: torch.Tensor) -> np.ndarray:
     """Convert a normalized RGB tensor to an OpenCV image.
 
     Args:
@@ -58,7 +58,7 @@ def to_bgr(image: torch.Tensor) -> np.ndarray:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
-def write_image(path: Path, bgr: np.ndarray) -> None:
+def save_image(path: Path, bgr: np.ndarray) -> None:
     """Save an image and report encoder failures.
 
     Args:
@@ -102,7 +102,7 @@ def crop_patch(image: np.ndarray, size: int | None = None, *, rng: random.Random
 
 
 @lru_cache(maxsize=128)
-def _resize_kernel(length: int, scale: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+def _build_resize_kernel(length: int, scale: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """Cache antialias weights and reflected indices for one axis.
 
     Args:
@@ -125,7 +125,7 @@ def _resize_kernel(length: int, scale: int, device: torch.device) -> tuple[torch
     return weights.to(device), indices.to(device)
 
 
-def downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
+def downsample_image(image: torch.Tensor, scale: int) -> torch.Tensor:
     """Generate a low-resolution input with antialiased bicubic filtering.
 
     Args:
@@ -143,6 +143,6 @@ def downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
     # Filtering the last axis after each transpose restores the original axis order.
     for _ in range(2):
         image = image.transpose(-2, -1)
-        weights, indices = _resize_kernel(image.size(-1), scale, image.device)
+        weights, indices = _build_resize_kernel(image.size(-1), scale, image.device)
         image = image[..., indices] @ weights.to(dtype=image.dtype)
     return image.clamp_(0, 1)

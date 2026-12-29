@@ -20,7 +20,7 @@ from torch import nn
 from torch.nn.utils.fusion import fuse_conv_bn_eval
 
 from srgan.utils.checkpoint import load_weights
-from srgan.utils.image import to_bgr, to_tensor, write_image
+from srgan.utils.image import bgr_to_tensor, save_image, tensor_to_bgr
 
 from .runtime import resolve_device
 
@@ -102,7 +102,7 @@ class Predictor:
         batch = torch.stack(images).to(self.device, dtype=self.dtype)
         if self.device.type == "cuda":
             batch = batch.contiguous(memory_format=torch.channels_last)
-        return [to_bgr(image) for image in self.model(batch).clamp_(0, 1)]
+        return [tensor_to_bgr(image) for image in self.model(batch).clamp_(0, 1)]
 
     def __call__(self, image: np.ndarray | Path) -> np.ndarray:
         """Upscale one image, using overlapping tiles when configured.
@@ -116,7 +116,7 @@ class Predictor:
         Raises:
             ValueError: If the image cannot be decoded or is not an 8-bit BGR image.
         """
-        tensor = to_tensor(image)
+        tensor = bgr_to_tensor(image)
         height, width = tensor.shape[-2:]
         size, margin, scale = self.tile_size, self.tile_overlap, self.scale
         if size is None or max(height, width) <= size:
@@ -150,7 +150,7 @@ class Predictor:
         if source.resolve() == output.resolve():
             raise ValueError("Choose an output distinct from the input")
         if not source.is_dir():
-            write_image(output, self(source))
+            save_image(output, self(source))
             return
 
         paths = sorted(path for path in source.iterdir() if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES)
@@ -158,15 +158,15 @@ class Predictor:
             raise ValueError(f"Image directory is empty: {source}")
         if self.tile_size is not None or self.batch_size == 1:
             for path in paths:
-                write_image(Path(output, path.name), self(path))
+                save_image(Path(output, path.name), self(path))
             return
 
         for batch in batched(paths, self.batch_size):
             groups: dict[torch.Size, list[tuple[Path, torch.Tensor]]] = {}
             for path in batch:
-                tensor = to_tensor(path)
+                tensor = bgr_to_tensor(path)
                 groups.setdefault(tensor.shape, []).append((path, tensor))
             for group in groups.values():
                 outputs = self._predict_batch([tensor for _, tensor in group])
                 for (path, _), result in zip(group, outputs, strict=True):
-                    write_image(Path(output, path.name), result)
+                    save_image(Path(output, path.name), result)

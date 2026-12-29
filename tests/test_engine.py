@@ -33,52 +33,52 @@ from srgan.config import LossConfig
 from srgan.engine.trainer import Trainer
 from srgan.models.networks import Generator
 from srgan.utils.checkpoint import load_weights, save_weights
-from srgan.utils.image import to_bgr, to_tensor
+from srgan.utils.image import bgr_to_tensor, tensor_to_bgr
 
 CPU = torch.device("cpu")
 
 
-def gan(recipe, **weights):
+def make_srgan_config(sample_config, **weights):
     """Switch a recipe to SRGAN training with the requested loss weights.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         **weights: Coefficients passed to the loss configuration.
 
     Returns:
         Config: A copy of the recipe with the SRGAN stage and new loss weights.
     """
-    return replace(recipe, model=replace(recipe.model, stage="srgan"), loss=LossConfig(**weights))
+    return replace(sample_config, model=replace(sample_config.model, stage="srgan"), loss=LossConfig(**weights))
 
 
-def test_disabled_components_are_not_built(recipe, monkeypatch):
+def test_trainer_skips_disabled_networks(sample_config, monkeypatch):
     """Verify that zero-weight objectives do not construct their networks.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         monkeypatch (pytest.MonkeyPatch): Replaces disabled network constructors with a failure.
     """
     fail = Mock(side_effect=AssertionError("Disabled network was loaded"))
     monkeypatch.setattr("srgan.engine.trainer.ContentLoss", fail)
     monkeypatch.setattr("srgan.engine.trainer.Discriminator", fail)
-    trainer = Trainer(gan(recipe), CPU)
+    trainer = Trainer(make_srgan_config(sample_config), CPU)
     assert trainer.content is trainer.discriminator is None
     assert not any("discriminator" in name for name in trainer.components)
-    losses = trainer.train_step(torch.rand(1, 3, 48, 48), torch.rand(1, 3, 96, 96))
+    losses = trainer.train_batch(torch.rand(1, 3, 48, 48), torch.rand(1, 3, 96, 96))
     assert set(losses) == {"pixel", "generator"}
     torch.testing.assert_close(losses["generator"], losses["pixel"])
     assert trainer.progress.generator_updates == 1 and trainer.progress.discriminator_updates == 0
 
 
-def test_generator_update_preserves_discriminator_statistics(recipe):
+def test_generator_update_preserves_discriminator_statistics(sample_config):
     """Check that only discriminator updates advance its batch normalization counters.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
     """
-    trainer = Trainer(gan(recipe, pixel=0, adversarial=1), CPU)
+    trainer = Trainer(make_srgan_config(sample_config, pixel=0, adversarial=1), CPU)
     before = [p.detach().clone() for p in trainer.generator.parameters()]
-    losses = trainer.train_step(torch.rand(2, 3, 48, 48), torch.rand(2, 3, 96, 96))
+    losses = trainer.train_batch(torch.rand(2, 3, 48, 48), torch.rand(2, 3, 96, 96))
     assert set(losses) == {"adversarial", "generator", "discriminator"}
     torch.testing.assert_close(losses["generator"], losses["adversarial"])
     counts = [layer.num_batches_tracked.item() for layer in trainer.discriminator.modules() if isinstance(layer, nn.BatchNorm2d)]
@@ -87,48 +87,48 @@ def test_generator_update_preserves_discriminator_statistics(recipe):
     assert trainer.progress.generator_updates == trainer.progress.discriminator_updates == 1
 
 
-def test_only_count_successful_updates(recipe, monkeypatch):
+def test_trainer_counts_only_successful_updates(sample_config, monkeypatch):
     """Verify that a skipped optimizer step leaves update counters and EMA unchanged.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         monkeypatch (pytest.MonkeyPatch): Makes the gradient scaler skip the optimizer step.
     """
-    trainer = Trainer(recipe, CPU)
+    trainer = Trainer(sample_config, CPU)
     monkeypatch.setattr(trainer.scaler, "step", lambda *args: None)
-    trainer.train_step(torch.randn(1, 3, 48, 48), torch.zeros(1, 3, 96, 96))
+    trainer.train_batch(torch.randn(1, 3, 48, 48), torch.zeros(1, 3, 96, 96))
     assert trainer.progress.step == 1 and trainer.progress.generator_updates == 0
     assert not trainer.stepped and trainer.ema.n_averaged == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA fused Adam")
-def test_overflow_does_not_advance_fused_adam_or_ema(recipe):
+def test_trainer_skips_fused_adam_and_ema_on_overflow(sample_config):
     """Check that a skipped fused step leaves both counters unchanged.
 
     Args:
-        recipe (Config): Small generator with an active moving average.
+        sample_config (Config): Small generator with an active moving average.
     """
-    trainer = Trainer(recipe, torch.device("cuda"))
+    trainer = Trainer(sample_config, torch.device("cuda"))
     parameter = next(trainer.generator.parameters())
     for factor in (float("inf"), 1.0, float("inf")):
-        trainer.optimize(parameter.sum() * factor, trainer.g_optimizer)
+        trainer._step_optimizer(parameter.sum() * factor, trainer.g_optimizer)
         trainer._finish_batch()
     assert trainer.progress.step == 3
     assert trainer.progress.generator_updates == trainer.ema.n_averaged.item() == 1
 
 
 @pytest.mark.parametrize("stage", ["srresnet", "srgan"])
-def test_training_and_resume(recipe, tmp_path, stage):
+def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     """Check saved metrics and training state before and after resuming for one epoch.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for run outputs and checkpoints.
         stage (str): Training stage whose checkpoint is restored.
     """
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-    cfg = gan(recipe, content=1, adversarial=0.001) if stage == "srgan" else recipe
+    cfg = make_srgan_config(sample_config, content=1, adversarial=0.001) if stage == "srgan" else sample_config
     features = nn.AvgPool2d(2)
     run = train(cfg, device="cpu", output=tmp_path, features=features)
     first = torch.load(Path(run, "last.pt"), weights_only=True)
@@ -160,14 +160,14 @@ def test_training_and_resume(recipe, tmp_path, stage):
     assert any(not torch.equal(value, first["states"]["generator"][name]) for name, value in last["states"]["generator"].items() if "weight" in name)
 
 
-def test_feature_extractor_and_snapshot_cannot_change_on_resume(recipe, tmp_path):
+def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
     """Check that a changed feature extractor or data snapshot prevents resume.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for run outputs and checkpoints.
     """
-    cfg = gan(recipe, content=1)
+    cfg = make_srgan_config(sample_config, content=1)
     trainer = Trainer(cfg, CPU, features=nn.AvgPool2d(2), metadata={"sha256": "abc"})
     with ThreadPoolExecutor(max_workers=1) as executor:
         trainer._save_epoch(tmp_path, {"psnr": 25, "ssim": 0.8}, executor).result()
@@ -176,16 +176,16 @@ def test_feature_extractor_and_snapshot_cannot_change_on_resume(recipe, tmp_path
             Trainer(cfg, CPU, Path(tmp_path, "last.pt"), features, metadata={"sha256": digest})
 
 
-def test_lpips_selects_lower_independently_of_psnr(recipe, tmp_path, monkeypatch):
+def test_checkpoint_selection_tracks_lpips_and_psnr_independently(sample_config, tmp_path, monkeypatch):
     """Verify that LPIPS selection keeps the lowest distance and tracks peak PSNR separately.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for run outputs and checkpoints.
         monkeypatch (pytest.MonkeyPatch): Bypasses LPIPS weight loading for synthetic scores.
     """
-    monkeypatch.setattr("srgan.engine.trainer.load_lpips", lambda device: nn.Identity())
-    cfg = replace(recipe, evaluation=replace(recipe.evaluation, selection_metric="lpips"))
+    monkeypatch.setattr("srgan.engine.trainer.load_lpips_model", lambda device: nn.Identity())
+    cfg = replace(sample_config, evaluation=replace(sample_config.evaluation, selection_metric="lpips"))
     trainer = Trainer(cfg, CPU)
     with ThreadPoolExecutor(max_workers=1) as executor:
         for i, (psnr, distance) in enumerate([(25, 0.3), (27, 0.4), (23, 0.2)]):
@@ -196,37 +196,37 @@ def test_lpips_selects_lower_independently_of_psnr(recipe, tmp_path, monkeypatch
         assert load_weights(Path(tmp_path, f"{name}.pt")).output.bias.eq(value).all()
 
 
-def test_benchmark_selection_and_reporting(recipe, tmp_path):
+def test_evaluation_selects_benchmarks_and_averages_scores(sample_config, tmp_path):
     """Check dataset selection, saved predictions and equal weighting across benchmarks.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for weights and images.
     """
     path = Path(tmp_path, "net.pt")
     save_weights(path, Generator(2, 8, 1))
-    scores = evaluate(recipe, path, device="cpu", output=Path(tmp_path, "images"))
+    scores = evaluate(sample_config, path, device="cpu", output=Path(tmp_path, "images"))
     a, b = scores["datasets"].values()
     assert a["num_images"] == 1 and b["num_images"] == 2
     assert Path(tmp_path, "images", "B", "b.png").exists()
     for key in ("psnr", "ssim"):
         assert scores["mean"][key] == pytest.approx((a[key] + b[key]) / 2)
-    assert evaluate(recipe, path, device="cpu", datasets=["B"])["datasets"] == {"B": b}
+    assert evaluate(sample_config, path, device="cpu", datasets=["B"])["datasets"] == {"B": b}
 
 
 @pytest.mark.parametrize("workers", [0, 1])
-def test_resumed_training_matches_continuous_run(recipe, tmp_path, workers):
+def test_resumed_training_matches_continuous_run(sample_config, tmp_path, workers):
     """Compare the final states and progress of resumed and uninterrupted runs.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for run outputs and checkpoints.
         workers (int): Initial worker count, changed after resuming the second run.
     """
-    recipe = replace(recipe, data=replace(recipe.data, workers=workers))
-    two = replace(recipe, train=replace(recipe.train, epochs=2))
+    sample_config = replace(sample_config, data=replace(sample_config.data, workers=workers))
+    two = replace(sample_config, train=replace(sample_config.train, epochs=2))
     continuous = train(two, output=tmp_path, device="cpu")
-    split = train(recipe, output=tmp_path, device="cpu")
+    split = train(sample_config, output=tmp_path, device="cpu")
     resumed = replace(two, data=replace(two.data, workers=1 - workers))
     train(resumed, resume=Path(split, "last.pt"), device="cpu")
     expected = torch.load(Path(continuous, "last.pt"), weights_only=True)
@@ -236,14 +236,14 @@ def test_resumed_training_matches_continuous_run(recipe, tmp_path, workers):
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not torch.distributed.is_gloo_available(), reason="Requires Linux with Gloo")
-def test_distributed_training_and_resume(recipe, tmp_path):
+def test_distributed_training_restores_both_ranks(sample_config, tmp_path):
     """Exercise both DDP optimizers and an empty holdout shard with two CPU ranks.
 
     Args:
-        recipe (Config): Two training samples and one validation sample.
+        sample_config (Config): Two training samples and one validation sample.
         tmp_path (Path): Directory for the recipe and shared run.
     """
-    cfg = gan(recipe, adversarial=0.001)
+    cfg = make_srgan_config(sample_config, adversarial=0.001)
     path = Path(tmp_path, "recipe.yaml")
     path.write_text(yaml.safe_dump(asdict(cfg)))
     launch = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2", "--module", "srgan"]
@@ -263,15 +263,19 @@ def test_distributed_training_and_resume(recipe, tmp_path):
 
 
 @pytest.mark.parametrize("buffers", [False, True])
-def test_trainer_exports_ema_generator(recipe, tmp_path, buffers):
+def test_trainer_exports_ema_generator(sample_config, tmp_path, buffers):
     """Verify that exported weights and batch normalization buffers match the EMA model.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for run outputs and checkpoints.
         buffers (bool): Whether to average the buffers along with the model parameters.
     """
-    cfg = replace(recipe, data=replace(recipe.data, batch_size=1), train=replace(recipe.train, ema_decay=0.5, ema_buffers=buffers))
+    cfg = replace(
+        sample_config,
+        data=replace(sample_config.data, batch_size=1),
+        train=replace(sample_config.train, ema_decay=0.5, ema_buffers=buffers),
+    )
     run = train(cfg, device="cpu", output=tmp_path)
     states = torch.load(Path(run, "last.pt"), weights_only=True)["states"]
     exported = load_weights(Path(run, "generator.pt")).state_dict()
@@ -287,11 +291,11 @@ def test_cli_download_does_not_import_training_code():
     assert result.strip() == "False"
 
 
-def test_command_line(recipe, tmp_path, monkeypatch, capsys):
+def test_cli_runs_training_evaluation_and_prediction(sample_config, tmp_path, monkeypatch, capsys):
     """Exercise training, benchmark selection and tiled prediction through the CLI.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Working directory for the recipe, runs and images.
         monkeypatch (pytest.MonkeyPatch): Changes the working directory for this test.
         capsys (pytest.CaptureFixture): Captures the training log and evaluation JSON.
@@ -300,7 +304,7 @@ def test_command_line(recipe, tmp_path, monkeypatch, capsys):
 
     monkeypatch.chdir(tmp_path)
     recipe_path = Path(tmp_path, "small.yaml")
-    recipe_path.write_text(yaml.safe_dump(asdict(recipe)))
+    recipe_path.write_text(yaml.safe_dump(asdict(sample_config)))
     main(["train", "--config", str(recipe_path), "--device", "cpu"])
     assert "holdout" in capsys.readouterr().out
     path = next(Path("results", "train", "srresnet-x2").glob("*/generator.pt"))
@@ -313,7 +317,7 @@ def test_command_line(recipe, tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_tiling_fusion_and_rounding(tmp_path, scale):
+def test_predictor_preserves_pixels_after_fusion_and_tiling(tmp_path, scale):
     """Compare fused and tiled predictions with the original network to within one intensity level.
 
     Args:
@@ -330,7 +334,7 @@ def test_tiling_fusion_and_rounding(tmp_path, scale):
     assert not any(isinstance(layer, nn.BatchNorm2d) for layer in predictor.model.modules())
     full = predictor(image)
     with torch.no_grad():
-        reference = to_bgr(load_weights(path)(to_tensor(source).unsqueeze(0))[0])
+        reference = tensor_to_bgr(load_weights(path)(bgr_to_tensor(source).unsqueeze(0))[0])
     np.testing.assert_allclose(full, reference, atol=1)
     tiled = Predictor(path, device="cpu", tile_size=17)(image)
     np.testing.assert_allclose(tiled, full, atol=1)
@@ -363,16 +367,16 @@ def test_predictor_batches_mixed_sizes(tmp_path, monkeypatch):
     assert len(list(output.glob("*.png"))) == 3
 
 
-def test_small_model_overfits_one_pair(recipe):
+def test_small_model_overfits_one_pair(sample_config):
     """Check that repeated updates on a single pair reduce reconstruction loss.
 
     Args:
-        recipe (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Base recipe with a small generator and synthetic data.
     """
     torch.manual_seed(7)
-    cfg = replace(recipe, optimizer=replace(recipe.optimizer, lr=0.001))
+    cfg = replace(sample_config, optimizer=replace(sample_config.optimizer, lr=0.001))
     trainer = Trainer(cfg, CPU)
     lr = torch.rand(1, 3, 12, 12)
     gt = nn.functional.interpolate(lr, scale_factor=2, mode="bilinear")
-    losses = [trainer.train_step(lr, gt)["generator"].item() for _ in range(12)]
+    losses = [trainer.train_batch(lr, gt)["generator"].item() for _ in range(12)]
     assert losses[-1] < losses[0] * 0.6

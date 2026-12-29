@@ -23,7 +23,7 @@ from torch.nn import functional as F
 _CALIBRATION_SHA256 = "4a5350f23600cb79923ce65bb07cbf57dca461329894153e05a1346bd531cf76"
 
 
-class Evaluation(TypedDict):
+class EvaluationResult(TypedDict):
     """Report image counts and quality metrics for one generator.
 
     Attributes:
@@ -37,7 +37,7 @@ class Evaluation(TypedDict):
 
 
 @lru_cache(maxsize=8)
-def _gaussian_kernel(device: torch.device) -> torch.Tensor:
+def _build_gaussian_kernel(device: torch.device) -> torch.Tensor:
     """Build one axis of the separable 11 by 11 SSIM window.
 
     Args:
@@ -51,7 +51,7 @@ def _gaussian_kernel(device: torch.device) -> torch.Tensor:
     return (weights / weights.sum()).to(device)
 
 
-def image_quality(sr: torch.Tensor, gt: torch.Tensor, border: int, y_only: bool = True) -> tuple[torch.Tensor, torch.Tensor]:
+def compute_psnr_ssim(sr: torch.Tensor, gt: torch.Tensor, border: int, y_only: bool = True) -> tuple[torch.Tensor, torch.Tensor]:
     """Measure PSNR and SSIM after optional BT.601 luminance conversion.
 
     Args:
@@ -82,7 +82,7 @@ def image_quality(sr: torch.Tensor, gt: torch.Tensor, border: int, y_only: bool 
     # Subtracting nearly equal second moments in float32 can produce SSIM above one on flat patches.
     x, y = (sr * 255).round().double(), (gt * 255).round().double()
     channels = x.size(1)
-    horizontal = _gaussian_kernel(x.device).expand(channels, 1, 1, 11)
+    horizontal = _build_gaussian_kernel(x.device).expand(channels, 1, 1, 11)
     vertical = horizontal.transpose(2, 3)
 
     # Smooth all five moments together with one horizontal and one vertical convolution.
@@ -100,7 +100,7 @@ def image_quality(sr: torch.Tensor, gt: torch.Tensor, border: int, y_only: bool 
     return psnr, (luminance * contrast).mean((1, 2, 3))
 
 
-def load_lpips(device: torch.device) -> nn.Module:
+def load_lpips_model(device: torch.device) -> nn.Module:
     """Load the frozen SqueezeNet LPIPS metric with v0.1 calibration.
 
     Args:

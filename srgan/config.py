@@ -22,7 +22,7 @@ TRAIN_DIR = Path("results", "train")
 
 
 @dataclass(frozen=True)
-class Source:
+class DatasetSource:
     """Identify one Parquet split on the Hub or in a local snapshot.
 
     Attributes:
@@ -54,10 +54,10 @@ class Source:
         return Path(self.dataset).name
 
 
-IMAGENET = Source("ChangyuLiu/ImageNet", "validation", "2eeae33e131bf1db85641c447f20e2a5575480d1")
+IMAGENET = DatasetSource("ChangyuLiu/ImageNet", "validation", "2eeae33e131bf1db85641c447f20e2a5575480d1")
 BENCHMARKS = (
-    Source("ChangyuLiu/Set5", "test", "dc763738f41206a7f195831e50f0cf16a4abd051"),
-    Source("ChangyuLiu/Set14", "test", "8dda982e72f45629547286319c2d10c7fd393d53"),
+    DatasetSource("ChangyuLiu/Set5", "test", "dc763738f41206a7f195831e50f0cf16a4abd051"),
+    DatasetSource("ChangyuLiu/Set14", "test", "8dda982e72f45629547286319c2d10c7fd393d53"),
 )
 
 
@@ -85,7 +85,7 @@ class DataConfig:
     """Configure the partition and sampling of full-resolution originals.
 
     Attributes:
-        train (Source): Snapshot containing embedded high-resolution images.
+        train (DatasetSource): Snapshot containing embedded high-resolution images.
         holdout (int): Number of originals reserved for deterministic validation.
         patch_size (int): Side length of each training target in high-resolution pixels.
         batch_size (int): Global training batch size shared across all ranks.
@@ -94,7 +94,7 @@ class DataConfig:
         validation_batch_size (int): Maximum same-size holdout batch per rank.
     """
 
-    train: Source = IMAGENET
+    train: DatasetSource = IMAGENET
     holdout: int = 100
     patch_size: int = 96
     batch_size: int = 16
@@ -104,7 +104,7 @@ class DataConfig:
 
 
 @dataclass(frozen=True)
-class TrainConfig:
+class TrainingConfig:
     """Configure the training schedule and averaging.
 
     Attributes:
@@ -161,12 +161,12 @@ class EvaluationConfig:
     Attributes:
         selection_metric (str): Maximize PSNR or minimize LPIPS when selecting the best generator.
         y_only (bool): Compute PSNR and SSIM on BT.601 luminance when true and RGB otherwise.
-        benchmarks (tuple[Source, ...]): Paired snapshots for standalone evaluation.
+        benchmarks (tuple[DatasetSource, ...]): Paired snapshots for standalone evaluation.
     """
 
     selection_metric: str = "psnr"
     y_only: bool = True
-    benchmarks: tuple[Source, ...] = BENCHMARKS
+    benchmarks: tuple[DatasetSource, ...] = BENCHMARKS
 
 
 @dataclass(frozen=True)
@@ -176,7 +176,7 @@ class Config:
     Attributes:
         model (ModelConfig): Training stage, architecture and initialization.
         data (DataConfig): Training source, held-out partition and batching.
-        train (TrainConfig): Runtime settings and target epoch.
+        train (TrainingConfig): Runtime settings and target epoch.
         optimizer (OptimizerConfig): Adam and learning rate schedule settings.
         loss (LossConfig): Generator loss coefficients.
         evaluation (EvaluationConfig): Checkpoint selection and benchmark settings.
@@ -184,7 +184,7 @@ class Config:
 
     model: ModelConfig = ModelConfig()
     data: DataConfig = DataConfig()
-    train: TrainConfig = TrainConfig()
+    train: TrainingConfig = TrainingConfig()
     optimizer: OptimizerConfig = OptimizerConfig()
     loss: LossConfig = LossConfig()
     evaluation: EvaluationConfig = EvaluationConfig()
@@ -213,7 +213,7 @@ class Config:
                     raise ValueError(f"{name} must be an integer >= {minimum}")
         if m.scale not in (2, 4, 8) or d.patch_size % m.scale:
             raise ValueError("scale must be 2, 4 or 8 and divide patch_size")
-        if not isinstance(d.train, Source) or not ev.benchmarks or not all(isinstance(src, Source) for src in ev.benchmarks):
+        if not isinstance(d.train, DatasetSource) or not ev.benchmarks or not all(isinstance(src, DatasetSource) for src in ev.benchmarks):
             raise ValueError("Provide a training source and at least one benchmark")
         if len({src.name.casefold() for src in ev.benchmarks}) != len(ev.benchmarks):
             raise ValueError("Benchmarks must have unique names")
@@ -239,7 +239,7 @@ class Config:
         """The stage and scale identifier shared by runs and published weights."""
         return f"{self.model.stage}-x{self.model.scale}"
 
-    def resume_settings(self) -> dict:
+    def build_resume_settings(self) -> dict:
         """Collect the settings that must match when resuming a run.
 
         Returns:
@@ -283,17 +283,17 @@ def load_config(path: Config | str | Path) -> Config:
     try:
         data = values.pop("data", {})
         if "train" in data:
-            data["train"] = Source(**data["train"])
+            data["train"] = DatasetSource(**data["train"])
         evaluation = values.pop("evaluation", {})
         if "benchmarks" in evaluation:
-            evaluation["benchmarks"] = tuple(Source(**item) for item in evaluation["benchmarks"])
+            evaluation["benchmarks"] = tuple(DatasetSource(**item) for item in evaluation["benchmarks"])
         optimizer = values.pop("optimizer", {})
         if "milestones" in optimizer:
             optimizer["milestones"] = tuple(optimizer["milestones"])
         return Config(
             model=ModelConfig(**values.pop("model", {})),
             data=DataConfig(**data),
-            train=TrainConfig(**values.pop("train", {})),
+            train=TrainingConfig(**values.pop("train", {})),
             optimizer=OptimizerConfig(**optimizer),
             loss=LossConfig(**values.pop("loss", {})),
             evaluation=EvaluationConfig(**evaluation),

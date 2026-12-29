@@ -19,10 +19,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from srgan.config import Config, DataConfig, EvaluationConfig, ModelConfig, OptimizerConfig, Source, TrainConfig
+from srgan.config import Config, DataConfig, DatasetSource, EvaluationConfig, ModelConfig, OptimizerConfig, TrainingConfig
 
 
-def cell(image):
+def encode_image(image):
     """Encode an image as a Hugging Face image cell.
 
     Args:
@@ -34,7 +34,7 @@ def cell(image):
     return {"bytes": cv2.imencode(".png", image)[1].tobytes(), "path": None}
 
 
-def write(root: Path, rows: list[dict], file: str = "test-00000-of-00001.parquet") -> Path:
+def write_shard(root: Path, rows: list[dict], file: str = "test-00000-of-00001.parquet") -> Path:
     """Write one Parquet shard under the snapshot's data directory.
 
     Args:
@@ -51,7 +51,7 @@ def write(root: Path, rows: list[dict], file: str = "test-00000-of-00001.parquet
     return path
 
 
-def pair(name="a.png", scale=2, value=127):
+def make_image_pair(name="a.png", scale=2, value=127):
     """Build a constant-color benchmark pair at the requested scale.
 
     Args:
@@ -66,13 +66,13 @@ def pair(name="a.png", scale=2, value=127):
         "filename": name,
         "scale": scale,
         "degradation": "bicubic",
-        "lr": cell(np.full((32, 40, 3), value, np.uint8)),
-        "gt": cell(np.full((32 * scale, 40 * scale, 3), value, np.uint8)),
+        "lr": encode_image(np.full((32, 40, 3), value, np.uint8)),
+        "gt": encode_image(np.full((32 * scale, 40 * scale, 3), value, np.uint8)),
     }
 
 
 @pytest.fixture
-def recipe(tmp_path):
+def sample_config(tmp_path):
     """Create a small training recipe with two synthetic benchmarks.
 
     Args:
@@ -82,17 +82,17 @@ def recipe(tmp_path):
         Config: One-epoch recipe with two training images and one validation image.
     """
     rng = np.random.default_rng(7)
-    rows = [{"filename": f"{i}.png", "image": cell(rng.integers(0, 256, (105, 129, 3), dtype=np.uint8))} for i in range(3)]
+    rows = [{"filename": f"{i}.png", "image": encode_image(rng.integers(0, 256, (105, 129, 3), dtype=np.uint8))} for i in range(3)]
     originals = Path(tmp_path, "originals")
     benchmark_a = Path(tmp_path, "A")
     benchmark_b = Path(tmp_path, "B")
-    write(originals, rows, "validation-00000-of-00001.parquet")
-    write(benchmark_a, [pair(value=0)])
-    write(benchmark_b, [pair(), pair("b.png", value=230)])
+    write_shard(originals, rows, "validation-00000-of-00001.parquet")
+    write_shard(benchmark_a, [make_image_pair(value=0)])
+    write_shard(benchmark_b, [make_image_pair(), make_image_pair("b.png", value=230)])
     return Config(
         model=ModelConfig(scale=2, channels=8, blocks=1),
-        data=DataConfig(train=Source(str(originals), "validation"), holdout=1, workers=0, batch_size=2),
-        train=TrainConfig(epochs=1),
+        data=DataConfig(train=DatasetSource(str(originals), "validation"), holdout=1, workers=0, batch_size=2),
+        train=TrainingConfig(epochs=1),
         optimizer=OptimizerConfig(milestones=(1,)),
-        evaluation=EvaluationConfig(benchmarks=(Source(str(benchmark_a)), Source(str(benchmark_b)))),
+        evaluation=EvaluationConfig(benchmarks=(DatasetSource(str(benchmark_a)), DatasetSource(str(benchmark_b)))),
     )

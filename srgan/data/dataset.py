@@ -26,23 +26,23 @@ from datasets.arrow_dataset import Dataset as ArrowDataset
 from huggingface_hub import snapshot_download
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
-from srgan.config import Config, Source
-from srgan.utils.image import crop_patch, downsample, to_tensor
+from srgan.config import Config, DatasetSource
+from srgan.utils.image import bgr_to_tensor, crop_patch, downsample_image
 
 BENCHMARK_SIZES = {"set5": 5, "set14": 14}
 
 
-class _Snapshot(Dataset):
+class _ParquetDataset(Dataset):
     """Read a complete split of numbered Parquet shards into memory-mapped Arrow tables."""
 
     columns: tuple[str, ...]
     indices: list[int]
 
-    def __init__(self, source: Source):
+    def __init__(self, source: DatasetSource):
         """Validate the split and select the columns required by its dataset.
 
         Args:
-            source (Source): Hub repository or local snapshot and split.
+            source (DatasetSource): Hub repository or local snapshot and split.
 
         Raises:
             FileNotFoundError: If the snapshot or the requested split is missing.
@@ -99,7 +99,7 @@ class _Snapshot(Dataset):
         """
         return len(self.indices)
 
-    def decode(self, column: str, index: int) -> np.ndarray:
+    def decode_image(self, column: str, index: int) -> np.ndarray:
         """Decode one embedded image without extracting a file.
 
         Args:
@@ -122,7 +122,7 @@ class _Snapshot(Dataset):
         return image
 
 
-class TrainingDataset(_Snapshot):
+class TrainingDataset(_ParquetDataset):
     """Sample repeatable training patches from originals outside the fixed holdout."""
 
     columns = ("filename", "image")
@@ -162,20 +162,20 @@ class TrainingDataset(_Snapshot):
         row = self.indices[index]
         name = self.names[row]
         rng = random.Random(f"{self.seed}:{int(self.epoch)}:{name}")
-        patch = crop_patch(self.decode("image", row), self.patch_size, rng=rng)
-        return {"gt": to_tensor(patch, normalize=False), "name": name}
+        patch = crop_patch(self.decode_image("image", row), self.patch_size, rng=rng)
+        return {"gt": bgr_to_tensor(patch, normalize=False), "name": name}
 
 
-class PairedDataset(_Snapshot):
+class BenchmarkDataset(_ParquetDataset):
     """Read stored bicubic benchmark pairs at one scale without resampling."""
 
     columns = ("filename", "lr", "gt", "scale", "degradation")
 
-    def __init__(self, source: Source, scale: int):
+    def __init__(self, source: DatasetSource, scale: int):
         """Select and validate the benchmark rows for one scale.
 
         Args:
-            source (Source): Hub or local snapshot containing the benchmark split.
+            source (DatasetSource): Hub or local snapshot containing the benchmark split.
             scale (int): Upscaling factor to select from the stored pairs.
 
         Raises:
@@ -211,13 +211,13 @@ class PairedDataset(_Snapshot):
         """
         row = self.indices[index]
         name = self.names[row]
-        lr, gt = (to_tensor(self.decode(side, row)) for side in ("lr", "gt"))
+        lr, gt = (bgr_to_tensor(self.decode_image(side, row)) for side in ("lr", "gt"))
         if gt.shape[-2:] != tuple(side * self.scale for side in lr.shape[-2:]):
             raise ValueError(f"Image size mismatch at scale {self.scale}: {name}")
         return {"lr": lr, "gt": gt, "name": name}
 
 
-def _init_worker(worker_id: int) -> None:
+def _initialize_worker(worker_id: int) -> None:
     """Limit each loader worker to one OpenCV thread and one PyTorch thread.
 
     Args:
@@ -227,7 +227,7 @@ def _init_worker(worker_id: int) -> None:
     torch.set_num_threads(1)
 
 
-def training_loaders(config: Config, device: torch.device, *, rank: int = 0, world_size: int = 1) -> tuple[DataLoader, list[dict], dict]:
+def build_training_data(config: Config, device: torch.device, *, rank: int = 0, world_size: int = 1) -> tuple[DataLoader, list[dict], dict]:
     """Build a sharded training loader and cache validation batches by size.
 
     Args:
@@ -260,19 +260,19 @@ def training_loaders(config: Config, device: torch.device, *, rank: int = 0, wor
         generator=torch.Generator().manual_seed(config.train.seed + rank),
         pin_memory=pin,
         drop_last=True,
-        worker_init_fn=_init_worker,
+        worker_init_fn=_initialize_worker,
     )
 
     # Cache only this rank's pairs. Do not pad the holdout to equalize ranks.
     groups: dict[int, list[tuple[str, torch.Tensor]]] = {}
     for row in train_data.holdout[rank::world_size]:
-        gt = to_tensor(crop_patch(train_data.decode("image", row)))
+        gt = bgr_to_tensor(crop_patch(train_data.decode_image("image", row)))
         groups.setdefault(gt.size(-1), []).append((train_data.names[row], gt))
     holdout = []
     for group in groups.values():
         for batch in batched(group, data.validation_batch_size):
             gt = torch.stack([image for _, image in batch])
-            lr = downsample(gt, config.model.scale)
+            lr = downsample_image(gt, config.model.scale)
             if pin:
                 gt, lr = gt.pin_memory(), lr.pin_memory()
             holdout.append({"name": [name for name, _ in batch], "gt": gt, "lr": lr})

@@ -39,6 +39,21 @@ The root `srgan/__init__.py` exposes the public API lazily so downloading weight
 Setuptools discovers the subdirectories as implicit namespace packages.
 
 Group related code by responsibility within these packages. Reuse common operations and avoid single-use forwarding functions.
+
+## Naming
+
+- Use `PascalCase` nouns for classes. Name configuration sections `*Config` and datasets `*Dataset`.
+  Give state and result types a specific subject, such as `TrainingProgress` and `EvaluationResult`.
+- Use `snake_case` verbs for functions and methods. Use `build_*` for construction, `compute_*` for metrics and paired
+  `load_*` and `save_*` names for persisted data. Name conversions by direction, as in `bgr_to_tensor` and `tensor_to_bgr`.
+- Prefix private helpers with a single underscore. Keep Python special methods and PyTorch hooks such as `forward` unchanged.
+- Name tests `test_<subject>_<behavior>`. Use nouns for fixtures and `make_*` for test data factories.
+
+Ruff checks class and function naming with [N801](https://docs.astral.sh/ruff/rules/non-camel-case-class-name/)
+and [N802](https://docs.astral.sh/ruff/rules/non-lowercase-function-name/).
+
+## Code style
+
 Use `import torch` and write `torch.Tensor` in type hints and docstrings. Import `nn` with `from torch import nn` when needed.
 Build filesystem paths with `Path(root, directory, filename)`. Pass each component as a separate argument.
 Use Google-style docstrings for classes, functions and methods, including test helpers.

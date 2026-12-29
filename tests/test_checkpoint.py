@@ -22,11 +22,11 @@ from torch import nn
 
 from srgan.models.networks import Discriminator, Generator
 from srgan.utils import files
-from srgan.utils.checkpoint import Progress, load_weights, restore_checkpoint, save_checkpoint, save_weights
+from srgan.utils.checkpoint import TrainingProgress, load_checkpoint, load_weights, save_checkpoint, save_weights
 
 
 @pytest.mark.parametrize("kind", ["generator", "discriminator"])
-def test_portable_weights(tmp_path, kind):
+def test_weights_round_trip_both_model_types(tmp_path, kind):
     """Reconstruct the correct network from a standalone file.
 
     Args:
@@ -47,7 +47,7 @@ def test_portable_weights(tmp_path, kind):
         load_weights(path, "discriminator" if kind == "generator" else "generator")
 
 
-def test_resume_retains_best_optimizer_and_random_stream(tmp_path):
+def test_checkpoint_restores_metrics_optimizer_and_rng(tmp_path):
     """Restore the best score even after a worse epoch and resume the same RNG streams.
 
     Args:
@@ -58,9 +58,9 @@ def test_resume_retains_best_optimizer_and_random_stream(tmp_path):
     model(torch.ones(1, 2)).sum().backward()
     opt.step()
     components = {"generator": model, "optimizer": opt}
-    progress = Progress()
-    assert progress.record(31.0, 0.8) == ["psnr"]
-    assert not progress.record(29.0, 0.9)
+    progress = TrainingProgress()
+    assert progress.finish_epoch(31.0, 0.8) == ["psnr"]
+    assert not progress.finish_epoch(29.0, 0.9)
     settings = {"scale": 4, "world_size": 1, "device_type": "cpu"}
     path = Path(tmp_path, "last.pt")
     executor = Mock()
@@ -70,22 +70,22 @@ def test_resume_retains_best_optimizer_and_random_stream(tmp_path):
 
     # Mutate the live state before letting the queued write proceed.
     sample = random.random(), torch.rand(2)
-    progress.record(32.0, 0.7)
+    progress.finish_epoch(32.0, 0.7)
     opt.param_groups[0]["lr"] = 1
     opt.step()
     write, target, payload = executor.submit.call_args.args
     write(target, payload)
 
-    restored = restore_checkpoint(path, components, settings)
+    restored = load_checkpoint(path, components, settings)
     torch.testing.assert_close(model.weight, weights)
     assert opt.param_groups[0]["lr"] == 0.01 and opt.state[model.weight]["step"] == 1
-    assert restored.epoch == 2 and not restored.record(30.0, 0.85)
+    assert restored.epoch == 2 and not restored.finish_epoch(30.0, 0.85)
     assert (restored.best_psnr, restored.best_ssim) == (31.0, 0.9)
     assert random.random() == sample[0]
     torch.testing.assert_close(torch.rand(2), sample[1])
     for change in ({"scale": 8}, {"world_size": 2}, {"device_type": "cuda"}):
         with pytest.raises(ValueError, match="configuration"):
-            restore_checkpoint(path, components, settings | change)
+            load_checkpoint(path, components, settings | change)
 
 
 def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):

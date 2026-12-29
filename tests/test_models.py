@@ -23,7 +23,7 @@ from srgan.models.networks import Discriminator, Generator
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_generator_resolution(scale):
+def test_generator_upscales_by_requested_factor(scale):
     """Check non-square outputs and the upsampling keys used by v1 weights.
 
     Args:
@@ -70,7 +70,7 @@ def test_content_loss_slices_before_final_relu(monkeypatch):
     assert len(ContentLoss().features) == 35
 
 
-def test_out_of_range_reconstruction_has_gradient():
+def test_generator_preserves_gradients_outside_rgb_range():
     """Check that reconstruction gradients correct predictions outside [0, 1]."""
     model = Generator(2, 4, 1)
     with torch.no_grad():

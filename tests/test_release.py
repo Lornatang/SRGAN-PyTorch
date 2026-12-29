@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(os.environ.get("SRGAN_RELEASE_TESTS") != "1", re
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_discriminator_release(scale):
+def test_released_discriminator_returns_finite_logits(scale):
     """Verify that the published discriminator produces finite logits.
 
     Args:
@@ -47,7 +47,7 @@ def test_discriminator_release(scale):
         ("srgan-x8", (26.87, 0.7607), (24.93, 0.6299)),
     ],
 )
-def test_generator_release(name, set5, set14):
+def test_released_generator_matches_benchmark_scores(name, set5, set14):
     """Compare the published generator's image counts and scores with the release results.
 
     Args:

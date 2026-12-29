@@ -29,7 +29,7 @@ CHECKSUMS = {
 
 
 @contextmanager
-def atomic_output(path: Path) -> Iterator[Path]:
+def stage_output_file(path: Path) -> Iterator[Path]:
     """Stage a file on the target volume, discarding incomplete writes.
 
     Args:
@@ -71,7 +71,7 @@ def download_weights(model: str) -> Path:
             raise ValueError(f"Checksum mismatch: {target}. Move the file aside before retrying.")
         return target
     digest = hashlib.sha256()
-    with atomic_output(target) as temp:
+    with stage_output_file(target) as temp:
         with urlopen(f"{RELEASE_URL}/{name}", timeout=90) as response, temp.open("wb") as output:
             while block := response.read(1024 * 1024):
                 digest.update(block)

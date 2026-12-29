@@ -17,14 +17,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-from srgan.config import Config, DataConfig, EvaluationConfig, LossConfig, ModelConfig, OptimizerConfig, Source, TrainConfig, load_config
+from srgan.config import Config, DataConfig, DatasetSource, EvaluationConfig, LossConfig, ModelConfig, OptimizerConfig, TrainingConfig, load_config
 
 ROOT = Path(__file__).parents[1]
 
 
 @pytest.mark.parametrize("stage", ["srresnet", "srgan"])
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_recipe(stage, scale, tmp_path):
+def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     """Check the published recipe settings and round-trip them through YAML.
 
     Args:
@@ -66,14 +66,14 @@ def test_recipe(stage, scale, tmp_path):
         {"data": DataConfig(holdout=0)},
         {"data": DataConfig(prefetch_factor=0)},
         {"data": DataConfig(validation_batch_size=False)},
-        {"train": TrainConfig(ema_buffers="false")},
-        {"train": TrainConfig(ema_decay=1)},
+        {"train": TrainingConfig(ema_buffers="false")},
+        {"train": TrainingConfig(ema_decay=1)},
         {"optimizer": OptimizerConfig(lr=-1)},
         {"optimizer": OptimizerConfig(eps=False)},
         {"optimizer": OptimizerConfig(milestones=(-2,))},
         {"evaluation": EvaluationConfig(benchmarks=())},
         {"evaluation": EvaluationConfig(selection_metric="unknown")},
-        {"evaluation": EvaluationConfig(benchmarks=(Source("a/Set5"), Source("b/set5")))},
+        {"evaluation": EvaluationConfig(benchmarks=(DatasetSource("a/Set5"), DatasetSource("b/set5")))},
         {"model": ModelConfig(stage="other")},
         {"loss": LossConfig(content=1)},
         {"loss": LossConfig(pixel=0)},
@@ -81,7 +81,7 @@ def test_recipe(stage, scale, tmp_path):
         {"model": ModelConfig(stage="srgan"), "loss": LossConfig(pixel=0)},
     ],
 )
-def test_reject_invalid_configuration(options):
+def test_config_rejects_invalid_values(options):
     """Check that invalid values and incompatible settings fail at construction.
 
     Args:
@@ -104,7 +104,7 @@ def test_reject_invalid_configuration(options):
         "data: {persistent_workers: true}",
     ],
 )
-def test_reject_invalid_yaml(tmp_path, bad):
+def test_load_config_rejects_invalid_yaml(tmp_path, bad):
     """Check that the loader identifies invalid fields and malformed sections.
 
     Args:
@@ -117,12 +117,14 @@ def test_reject_invalid_yaml(tmp_path, bad):
         load_config(path)
 
 
-def test_resume_can_change_benchmarks_but_not_holdout(recipe):
+def test_resume_settings_ignore_reporting_and_loader_options(sample_config):
     """Verify that only the holdout change affects resume compatibility.
 
     Args:
-        recipe (Config): Training recipe with three originals and one held-out image.
+        sample_config (Config): Training recipe with three originals and one held-out image.
     """
-    assert recipe.resume_settings() == replace(recipe, evaluation=EvaluationConfig()).resume_settings()
-    assert recipe.resume_settings() == replace(recipe, data=replace(recipe.data, workers=3, prefetch_factor=4)).resume_settings()
-    assert recipe.resume_settings() != replace(recipe, data=replace(recipe.data, holdout=2)).resume_settings()
+    settings = sample_config.build_resume_settings()
+    loader_data = replace(sample_config.data, workers=3, prefetch_factor=4)
+    assert settings == replace(sample_config, evaluation=EvaluationConfig()).build_resume_settings()
+    assert settings == replace(sample_config, data=loader_data).build_resume_settings()
+    assert settings != replace(sample_config, data=replace(sample_config.data, holdout=2)).build_resume_settings()

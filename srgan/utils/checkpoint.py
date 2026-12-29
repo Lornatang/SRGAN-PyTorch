@@ -24,7 +24,7 @@ import torch.distributed as dist
 
 from srgan.models.networks import Discriminator, Generator
 
-from .files import atomic_output
+from .files import stage_output_file
 
 WEIGHTS_FORMAT = "srgan.weights.v1"
 TRAINING_FORMAT = "srgan.training.v3"
@@ -32,7 +32,7 @@ MODELS: dict[str, type[Generator] | type[Discriminator]] = {"generator": Generat
 
 
 @dataclass
-class Progress:
+class TrainingProgress:
     """Track training progress and validation scores across checkpoints.
 
     Attributes:
@@ -59,7 +59,7 @@ class Progress:
     best_psnr: float = float("-inf")
     best_ssim: float = float("-inf")
 
-    def record(self, psnr: float, ssim: float, lpips: float | None = None) -> list[str]:
+    def finish_epoch(self, psnr: float, ssim: float, lpips: float | None = None) -> list[str]:
         """Complete an epoch and update each metric's best score independently.
 
         Args:
@@ -83,14 +83,14 @@ class Progress:
         return improved
 
 
-def _save(path: Path, payload: dict) -> None:
+def _save_payload(path: Path, payload: dict) -> None:
     """Publish a complete file only after serialization succeeds.
 
     Args:
         path (Path): Destination file.
         payload (dict): Tensors and primitive metadata.
     """
-    with atomic_output(path) as temporary:
+    with stage_output_file(path) as temporary:
         torch.save(payload, temporary)
 
 
@@ -103,9 +103,9 @@ def save_weights(path: Path, model: Generator | Discriminator, *, copies: tuple[
         copies (tuple[Path, ...], optional): Additional names for the same serialized weights.
     """
     kind = "generator" if isinstance(model, Generator) else "discriminator"
-    _save(path, {"format": WEIGHTS_FORMAT, "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()})
+    _save_payload(path, {"format": WEIGHTS_FORMAT, "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()})
     for destination in copies:
-        with atomic_output(destination) as temporary:
+        with stage_output_file(destination) as temporary:
             copyfile(path, temporary)
 
 
@@ -130,7 +130,7 @@ def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminat
     return model.eval()
 
 
-def _cpu_snapshot(value: Any) -> Any:
+def _copy_to_cpu(value: Any) -> Any:
     """Detach a checkpoint tree from live parameters and optimizer buffers.
 
     Args:
@@ -144,19 +144,19 @@ def _cpu_snapshot(value: Any) -> Any:
     if isinstance(value, dict):
         result = copy(value)
         for key, item in value.items():
-            result[key] = _cpu_snapshot(item)
+            result[key] = _copy_to_cpu(item)
         return result
     if isinstance(value, (list, tuple)):
-        return type(value)(_cpu_snapshot(item) for item in value)
+        return type(value)(_copy_to_cpu(item) for item in value)
     return value
 
 
-def save_checkpoint(path: Path, progress: Progress, components: dict, settings: dict, *, executor: Executor) -> Future[None] | None:
+def save_checkpoint(path: Path, progress: TrainingProgress, components: dict, settings: dict, *, executor: Executor) -> Future[None] | None:
     """Collect random streams and publish one consistent epoch snapshot on rank zero.
 
     Args:
         path (Path): Checkpoint destination.
-        progress (Progress): Epoch, step and validation history.
+        progress (TrainingProgress): Epoch, step and validation history.
         components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
         settings (dict): Training settings that must agree on resume.
         executor (Executor): Background writer for an independent host snapshot.
@@ -180,14 +180,14 @@ def save_checkpoint(path: Path, progress: Progress, components: dict, settings: 
         "states": {name: component.state_dict() for name, component in components.items()},
         "rank_rng": streams,
     }
-    snapshot = _cpu_snapshot(payload)
+    snapshot = _copy_to_cpu(payload)
     if cuda:
         # Wait once for all nonblocking copies before the writer reads host memory.
         torch.cuda.current_stream().synchronize()
-    return executor.submit(_save, path, snapshot)
+    return executor.submit(_save_payload, path, snapshot)
 
 
-def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress:
+def load_checkpoint(path: Path, components: dict, settings: dict) -> TrainingProgress:
     """Restore all components and random streams together.
 
     Args:
@@ -196,7 +196,7 @@ def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress
         settings (dict): Expected training settings.
 
     Returns:
-        Progress: Progress at the last completed epoch.
+        TrainingProgress: State at the last completed epoch.
 
     Raises:
         ValueError: If the checkpoint format, training settings or component names differ.
@@ -217,4 +217,4 @@ def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress
     torch.set_rng_state(rng["torch"])
     if rng["cuda"] is not None:
         torch.cuda.set_rng_state(rng["cuda"])
-    return Progress(**data["progress"])
+    return TrainingProgress(**data["progress"])

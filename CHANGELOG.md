@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Standardized internal names without aliases. Use `DatasetSource`, `TrainingConfig`, `BenchmarkDataset`, `TrainingProgress` and `EvaluationResult`.
+- Renamed internal helpers to describe their actions, including `build_training_data`, `evaluate_batches`, `compute_psnr_ssim` and `load_checkpoint`.
 - Moved implementations to named modules and removed forwarding imports from subpackages. The top-level Python API and CLI remain available.
 - Unified Parquet schema checks and cached complete validation batches. Training checkpoints always use the asynchronous v3 writer.
 - Standardized on numbered Parquet shards in each snapshot's `data/` directory and removed the fixed ImageNet row count.
