@@ -30,12 +30,33 @@ The opt-in `tests/test_release.py` suite needs the release weights and benchmark
 `SRGAN_RELEASE_TESTS=1` only on a machine provisioned for full-image inference and run it serially.
 Optional Git hooks are available through `pre-commit install`.
 
+## Start a project from this template
+
+Choose **Use this template** on GitHub, create a repository, then clone it. Keep the CLI as a thin adapter
+to the same Python API used by notebooks and tests. Start with a single working recipe and model.
+
+1. Rename the Python package and update imports, the distribution name, the training extra, the console
+   entry point, package discovery, project URLs and CI commands. Regenerate `uv.lock` with the pinned uv.
+2. Replace the architecture, objectives and recipe validation together. Add only the losses and metrics that
+   the new task uses. Check output shape, range, gradients and overfitting on one tiny example.
+3. Put independent YAML recipes in the package's `configs/` directory. Pin dataset revisions and splits.
+   Specify preprocessing, units, expected pair counts, validation and the metric selecting the best weights.
+4. Update the weight format identifier, model constructors, CLI defaults, download URL and checksum manifest.
+   Ship the new project's own weights and measurements. Adapt the scale matrix and installed-wheel checks
+   to the published models. Replace the example images, benchmark table, citation and experiment guide.
+5. Verify a clean install outside the checkout. Exercise CLI prediction, training, interruption, resume
+   and evaluation with synthetic fixtures, then compare the released generators against recorded scores.
+
+Use the existing modules for shared behavior. Extract a new abstraction when multiple implementations
+need it. Keep a model's assumptions next to its recipes, network and tests.
+
 ## Code organization
 
 | Module | Responsibility |
 | --- | --- |
 | `srgan/cli.py` | Command arguments and calls to the Python API |
-| `srgan/config.py` | Recipe defaults and validation |
+| `srgan/config.py` | Recipe loading, typed fields and validation |
+| `srgan/configs/` | Packaged recipes with pinned data sources and benchmark checks |
 | `srgan/data/dataset.py` | Parquet schema checks, partitions, patch sampling and validation batches |
 | `srgan/models/networks.py` | Residual blocks, generator and discriminator |
 | `srgan/losses/content_loss.py` | Frozen feature extraction and content loss |
@@ -75,6 +96,15 @@ Omit module and package docstrings. Limit each Python line to 150 characters, in
 Declare dependencies in `pyproject.toml`. Add behavioral tests alongside changes.
 
 ## Model releases
+
+The [release workflow](.github/workflows/release-tests.yml) runs on manual dispatch, a published release
+and the first day of each month at 04:17 UTC. Each scale runs on a separate CPU runner. It verifies
+the discriminator, then checks the SRResNet and SRGAN generators on Set5, Set14 and BSD100. The test
+tolerances allow 0.006 dB for PSNR and 0.00006 for SSIM against the rounded table.
+
+To run the same checks locally with the active environment, enable `SRGAN_RELEASE_TESTS=1` and execute
+`python -m pytest -q tests/test_release.py`. The evaluator uses CUDA when available. Add `-k x4` to verify
+one scale. The release files and pinned snapshots download on first use.
 
 The [v1.0.0 release](https://github.com/Lornatang/srgan/releases/tag/v1.0.0) is reserved for pretrained models.
 Choose a different tag for the next source release.

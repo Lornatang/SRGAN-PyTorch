@@ -76,3 +76,19 @@ jobs:
       - *install-uv
       - run: uv sync --locked --only-group build
       - run: uv run --no-sync python -m build
+      - name: Verify installed CLI and recipes outside the checkout
+        run: |
+          uv pip install --no-deps dist/*.whl
+          export PATH="$PWD/.venv/bin:$PATH"
+          cd "$RUNNER_TEMP"
+          srgan --help
+          python -I - <<'PY'
+          from srgan import load_config
+          from srgan.utils.files import CHECKSUMS
+
+          assert len(CHECKSUMS) == 9
+          for stage in ("srgan", "srresnet"):
+              for scale in (2, 4, 8):
+                  name = f"{stage}-x{scale}"
+                  assert load_config(name).name == name
+          PY

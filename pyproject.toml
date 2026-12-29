@@ -55,7 +55,7 @@ url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [dependency-groups]
-build = ["build==1.6.1"]
+build = ["build==1.6.1", "PyYAML"]
 lint = ["ruff==0.17.8"]
 test = ["pytest==9.2.0"]
 type-check = ["mypy==2.5.0", "types-PyYAML==6.0.12.20261226"]

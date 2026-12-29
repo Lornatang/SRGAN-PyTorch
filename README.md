@@ -4,12 +4,13 @@ Train SRResNet, fine-tune SRGAN and upscale RGB images at 2×, 4× or 8× in PyT
 The 4× models follow the SRResNet-MSE and SRGAN-VGG54 objectives from [Ledig et al.][paper].
 The recipes use RGB images in [0, 1], a smaller ImageNet snapshot and epoch-based training. The 2× and 8× models extend the same approach.
 
-[Pretrained models][release] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
+[Pretrained models][release] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md) · [Use as a template](CONTRIBUTING.md#start-a-project-from-this-template)
 
 ## Quick start
 
 We recommend **Python 3.13**. The project supports Python 3.12 and 3.13 only.
-The project pins PyTorch 2.16.0 and TorchVision 0.29.2. See [installation with uv](CONTRIBUTING.md) for locked CPU and CUDA environments. If you already have a checkout, start at the installation step in the project root.
+The project pins PyTorch 2.16.0 and TorchVision 0.29.2. See [installation with uv](CONTRIBUTING.md) for locked CPU and CUDA environments.
+If you already have a checkout, start at the installation step in the project root.
 The installation includes the `srgan` command. You can also use `python -m srgan`.
 
 ```shell

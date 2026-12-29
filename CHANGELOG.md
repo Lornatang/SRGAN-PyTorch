@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Check the installed wheel in CI and run release regressions for all 18 generator and benchmark combinations.
 - Load the SHA-256 verified LPIPS calibration on PyTorch 2.16 and check all seven learned layers.
 - Ship six recipes under `srgan/configs/`. Use a short name or a YAML path in the CLI and Python API.
 - Specify dataset sources, expected benchmark counts and degradation labels in recipes. Separate generator and discriminator updates.
