@@ -102,7 +102,7 @@ class Predictor:
         batch = torch.stack(images).to(self.device, dtype=self.dtype)
         if self.device.type == "cuda":
             batch = batch.contiguous(memory_format=torch.channels_last)
-        return [tensor_to_bgr(image) for image in self.model(batch).clamp_(0, 1)]
+        return [tensor_to_bgr(image) for image in self.model(batch)]
 
     def __call__(self, image: np.ndarray | Path) -> np.ndarray:
         """Upscale one image, using overlapping tiles when configured.

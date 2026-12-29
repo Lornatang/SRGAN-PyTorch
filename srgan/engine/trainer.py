@@ -132,8 +132,6 @@ class Trainer:
         self.perceptual = load_lpips_model(device) if config.evaluation.selection_metric == "lpips" else None
         if resume:
             self.progress, self.records = load_checkpoint(resume, self.components, self.settings)
-            if self.primary:
-                self.records.publish(resume.parent, config.evaluation.selection_metric)
         else:
             self.progress, self.records = TrainingProgress(), TrainingRecords()
 
@@ -455,7 +453,10 @@ def train(
             dist.broadcast_object_list(paths, src=0)
             run = Path(paths[0])
         if rank == 0:
-            run.mkdir(parents=True, exist_ok=bool(checkpoint))
+            if checkpoint:
+                trainer.records.publish(run, cfg.evaluation.selection_metric)
+            else:
+                run.mkdir(parents=True)
             save_run_metadata(run, cfg, target, metadata, "inductor" if trainer.compiled else "eager", trainer.progress.epoch)
         trainer.train_epochs(training, validation, run)
         if world_size > 1:

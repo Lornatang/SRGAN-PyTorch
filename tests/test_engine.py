@@ -191,6 +191,23 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     assert any(not torch.equal(value, first["states"]["generator"][name]) for name, value in last["states"]["generator"].items() if "weight" in name)
 
 
+def test_invalid_resume_preserves_artifacts(sample_config, tmp_path):
+    """Reject an already completed run before repairing or appending any files.
+
+    Args:
+        sample_config: One-epoch training recipe.
+        tmp_path: Isolated experiment directory.
+    """
+    run = train(sample_config, output=tmp_path, device="cpu")
+    checkpoint = Path(run, "last.pt")
+    Path(run, "best.pt").unlink()
+    Path(run, "metrics.csv").write_text("untouched")
+    before = {file: file.read_bytes() for file in run.rglob("*") if file.is_file()}
+    with pytest.raises(ValueError, match="epochs"):
+        train(sample_config, resume=checkpoint, device="cpu")
+    assert {file: file.read_bytes() for file in run.rglob("*") if file.is_file()} == before
+
+
 def test_resume_repairs_interrupted_epoch(sample_config, tmp_path, monkeypatch):
     """Reconcile derived files with the last durable checkpoint after an interrupted save.
 
@@ -397,6 +414,22 @@ def test_cli_runs_training_evaluation_and_prediction(sample_config, tmp_path, mo
     assert cv2.imwrite("input.png", np.full((25, 37, 3), 127, np.uint8))
     main(["predict", "--input", "input.png", "--output", "out.png", "--weights", str(path), "--device", "cpu", "--tile-size", "16"])
     assert cv2.imread("out.png").shape == (50, 74, 3)
+
+
+def test_prediction_clips_and_rounds_output_pixels(tmp_path):
+    """Map invalid RGB intensities and a half tone to exact BGR bytes.
+
+    Args:
+        tmp_path: Temporary directory for the constant-output generator.
+    """
+    model = Generator(2, 8, 1)
+    with torch.no_grad():
+        model.output.weight.zero_()
+        model.output.bias.copy_(torch.tensor([-1.0, 0.5, 2.0]))
+    path = Path(tmp_path, "net.pt")
+    save_weights(path, model)
+    image = Predictor(path, device="cpu")(np.zeros((8, 8, 3), np.uint8))
+    np.testing.assert_array_equal(image, np.full((16, 16, 3), [255, 128, 0], np.uint8))
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
