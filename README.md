@@ -64,7 +64,7 @@ image extraction step. Use a [local Parquet snapshot](docs/experiments.md#inputs
 | [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,791 training originals and 100 fixed validation images |
 | [ChangyuLiu/Set5](https://huggingface.co/datasets/ChangyuLiu/Set5) | `test` | 5 stored bicubic pairs per scale |
 | [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
-| [ChangyuLiu/BSDS100](https://huggingface.co/datasets/ChangyuLiu/BSDS100) | `test` | 100 stored bicubic pairs per scale |
+| [ChangyuLiu/BSD100](https://huggingface.co/datasets/ChangyuLiu/BSD100) | `test` | 100 stored bicubic pairs per scale |
 
 Training loads only the ImageNet snapshot. Evaluation loads only the selected benchmarks.
 The reader resolves numbered shards inside each snapshot's `data/` directory. The benchmark
@@ -76,27 +76,26 @@ repositories each contain `data/test-00000-of-00001.parquet`. Use the repository
 python -m pip install -e ".[data]"
 srgan download srgan-x4
 srgan evaluate --config configs/srgan-x4.yaml
-srgan evaluate --config configs/srgan-x4.yaml --datasets Set5 --output results/evaluation
+srgan evaluate --config configs/srgan-x4.yaml --datasets BSD100 --output results/evaluation
 ```
 
 Each result includes the image count, PSNR and SSIM. The reported mean weights each benchmark equally.
 Install `.[train]` and pass `--lpips` to also measure full-image RGB LPIPS using SqueezeNet. Lower LPIPS is better.
 
-### Set5 and Set14 results
+### Benchmark results
 
-The table reports [v1.0.0 generator][release] scores using full-image FP32 inference without self-ensemble.
-It predates the current training recipes. New training runs and BSDS100 require separate measurements.
-Scores are per-image averages on the BT.601 Y channel over 5 images for Set5 and 14 for Set14.
-Each edge is cropped by the scale factor in output pixels.
+The [v1.0.0 generators][release] predate the current training recipes. We evaluated them on full images in FP32 without self-ensemble.
+At 2×, 4× and 8×, we cropped 2, 4 and 8 pixels respectively from each edge before computing PSNR and SSIM on the BT.601 Y channel.
+Scores are per-image averages over Set5 (5 images), Set14 (14 images) and BSD100 (the [100 test images from BSDS300][bsds300]).
 
-| Model | Scale | Set5 PSNR (dB) | Set5 SSIM | Set14 PSNR (dB) | Set14 SSIM |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| SRResNet | 2× | 37.77 | 0.9585 | 33.45 | 0.9159 |
-| SRGAN | 2× | 37.71 | 0.9581 | 33.44 | 0.9156 |
-| SRResNet | 4× | 32.16 | 0.8938 | 28.59 | 0.7804 |
-| SRGAN | 4× | 30.67 | 0.8626 | 27.13 | 0.7313 |
-| SRResNet | 8× | 26.95 | 0.7711 | 24.97 | 0.6368 |
-| SRGAN | 8× | 26.87 | 0.7607 | 24.93 | 0.6299 |
+| Model | Scale | Set5 PSNR (dB) | Set5 SSIM | Set14 PSNR (dB) | Set14 SSIM | BSD100 PSNR (dB) | BSD100 SSIM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SRResNet | 2× | 37.77 | 0.9585 | 33.45 | 0.9159 | 32.17 | 0.8989 |
+| SRGAN | 2× | 37.71 | 0.9581 | 33.44 | 0.9156 | 32.16 | 0.8984 |
+| SRResNet | 4× | 32.16 | 0.8938 | 28.59 | 0.7804 | 27.56 | 0.7343 |
+| SRGAN | 4× | 30.67 | 0.8626 | 27.13 | 0.7313 | 26.22 | 0.6842 |
+| SRResNet | 8× | 26.95 | 0.7711 | 24.97 | 0.6368 | 24.80 | 0.5929 |
+| SRGAN | 8× | 26.87 | 0.7607 | 24.93 | 0.6299 | 24.77 | 0.5868 |
 
 See the [evaluation protocol](docs/experiments.md#evaluation-protocol) for revision pins, metric definitions and reproduction steps.
 
@@ -141,7 +140,7 @@ srgan train --config configs/srgan-x4.yaml
 
 Training validates the EMA generator (decay 0.999) on the same 100 ImageNet originals after each epoch.
 SRResNet selects the highest PSNR. SRGAN uses frozen TorchVision VGG19 for training and SqueezeNet LPIPS
-for selection, keeping the lowest distance. Set5, Set14 and BSDS100 stay separate from selection.
+for selection, keeping the lowest distance. Set5, Set14 and BSD100 stay separate from selection.
 
 Use `best.pt` for the selected generator, `generator.pt` for the final EMA generator and
 [`last.pt` for resuming training](docs/experiments.md#resume).
@@ -226,3 +225,4 @@ The project is distributed under the [Apache License 2.0](LICENSE).
 
 [paper]: https://arxiv.org/abs/1609.04802
 [release]: https://github.com/Lornatang/srgan/releases/tag/v1.0.0
+[bsds300]: https://www2.eecs.berkeley.edu/Research/Projects/CS/vision/bsds/BSDS300/html/dataset/images.html

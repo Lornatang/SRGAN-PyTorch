@@ -14,12 +14,12 @@ the embedded bytes for each requested sample.
 | [ImageNet][imagenet] | `validation` | `2eeae33e131bf1db85641c447f20e2a5575480d1` | `filename`, `image` |
 | [Set5][set5] | `test` | `dc763738f41206a7f195831e50f0cf16a4abd051` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 | [Set14][set14] | `test` | `8dda982e72f45629547286319c2d10c7fd393d53` | `filename`, `scale`, `degradation`, `lr`, `gt` |
-| [BSDS100][bsds100] | `test` | `5f2d3035fdba55234ff0ea7ed6c3cb681dc85899` | `filename`, `scale`, `degradation`, `lr`, `gt` |
+| [BSD100][bsd100] | `test` | `fd7f0f514e6ca10583505ecafc6af7e74d4d6af0` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 
 [imagenet]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/tree/2eeae33e131bf1db85641c447f20e2a5575480d1
 [set5]: https://huggingface.co/datasets/ChangyuLiu/Set5/tree/dc763738f41206a7f195831e50f0cf16a4abd051
 [set14]: https://huggingface.co/datasets/ChangyuLiu/Set14/tree/8dda982e72f45629547286319c2d10c7fd393d53
-[bsds100]: https://huggingface.co/datasets/ChangyuLiu/BSDS100/tree/5f2d3035fdba55234ff0ea7ed6c3cb681dc85899
+[bsd100]: https://huggingface.co/datasets/ChangyuLiu/BSD100/tree/fd7f0f514e6ca10583505ecafc6af7e74d4d6af0
 
 The reader expects image structs containing encoded `bytes` and plain filenames without directory components.
 Point `dataset` at the repository or the local snapshot root. The reader looks in its `data/` subdirectory.
@@ -31,7 +31,7 @@ ImageNet/data/validation-00001-of-00003.parquet
 ImageNet/data/validation-00002-of-00003.parquet
 Set5/data/test-00000-of-00001.parquet
 Set14/data/test-00000-of-00001.parquet
-BSDS100/data/test-00000-of-00001.parquet
+BSD100/data/test-00000-of-00001.parquet
 ```
 
 The filename contains the split, a zero-based five-digit index and the total shard count. Even a single
@@ -39,7 +39,7 @@ shard needs its index and count. Root-level files and unnumbered names such as `
 unsupported. An incomplete sequence or a mismatched count fails before training starts.
 
 The reader validates the required columns, unique filenames within each scale and the LR/GT dimensions.
-Set5, Set14 and BSDS100 require 5, 14 and 100 bicubic pairs respectively at the requested scale. The stored 3× pairs are
+Set5, Set14 and BSD100 require 5, 14 and 100 bicubic pairs respectively at the requested scale. The stored 3× pairs are
 available for data inspection. Models support 2×, 4× and 8×.
 
 ### Local snapshots
@@ -67,7 +67,7 @@ evaluation:
       split: test
     - dataset: /data/Set14
       split: test
-    - dataset: /data/BSDS100
+    - dataset: /data/BSD100
       split: test
 ```
 
@@ -228,7 +228,7 @@ with the same module representation and weights.
 
 ## Evaluation protocol
 
-The [Set5 and Set14 table](../README.md#set5-and-set14-results) records the published v1.0.0 generators.
+The [benchmark table](../README.md#benchmark-results) reports Set5, Set14 and BSD100 scores for the v1.0.0 generators.
 For a new run, pass its exported weights explicitly. Evaluate one model at a time on a machine with
 enough memory for full-image inference. The prediction command has a separate tiled mode.
 
@@ -259,4 +259,4 @@ for scale in (2, 4, 8):
 ```
 
 The Python return value and CLI JSON contain `datasets` for the individual results and `mean` for the equal-weight averages.
-With `--output results/evaluation/srgan-x4`, predictions go into separate `Set5/`, `Set14/` and `BSDS100/` directories under that path.
+With `--output results/evaluation/srgan-x4`, predictions go into separate `Set5/`, `Set14/` and `BSD100/` directories under that path.

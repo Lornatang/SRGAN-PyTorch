@@ -39,7 +39,8 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     assert config.data.train.split == "validation"
     assert config.data.train.revision and config.data.holdout == 100
     assert config.data.prefetch_factor == 2 and config.data.validation_batch_size == 8
-    assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14", "BSDS100"]
+    assert config.evaluation.benchmarks == EvaluationConfig().benchmarks
+    assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14", "BSD100"]
     assert all(s.split == "test" and s.revision for s in config.evaluation.benchmarks)
     assert config.optimizer.eps == (1e-8 if scale == 4 else 1e-4)
     assert config.model.channels == 64 and config.model.blocks == 16

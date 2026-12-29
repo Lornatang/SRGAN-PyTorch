@@ -58,7 +58,7 @@ IMAGENET = DatasetSource("ChangyuLiu/ImageNet", "validation", "2eeae33e131bf1db8
 BENCHMARKS = (
     DatasetSource("ChangyuLiu/Set5", "test", "dc763738f41206a7f195831e50f0cf16a4abd051"),
     DatasetSource("ChangyuLiu/Set14", "test", "8dda982e72f45629547286319c2d10c7fd393d53"),
-    DatasetSource("ChangyuLiu/BSDS100", "test", "5f2d3035fdba55234ff0ea7ed6c3cb681dc85899"),
+    DatasetSource("ChangyuLiu/BSD100", "test", "fd7f0f514e6ca10583505ecafc6af7e74d4d6af0"),
 )
 
 

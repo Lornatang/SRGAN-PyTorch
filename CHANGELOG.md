@@ -5,7 +5,8 @@
 - Set 3,345 SRResNet epochs and two 335-epoch SRGAN phases for the pinned ImageNet subset, with a tenfold decay after epoch 335.
 - Switched SRGAN to post-ReLU VGG19 features scaled by 1/12.75 and adversarial loss. Kept RGB in [0, 1] and EMA for validation and export.
 - Added `--initial-weights` for fine-tuning an SRResNet export. Fresh SRGAN runs require an initial generator.
-- Added ChangyuLiu/BSDS100 as an independent benchmark and removed random rotations and flips from training crops.
+- Added `ChangyuLiu/BSD100` as an independent benchmark and reported PSNR and SSIM for all six v1.0.0 generators.
+- Removed random rotations and flips from training crops.
 - Standardized internal names without aliases. Use `DatasetSource`, `TrainingConfig`, `BenchmarkDataset`, `TrainingProgress` and `EvaluationResult`.
 - Renamed internal helpers to describe their actions, including `build_training_data`, `evaluate_batches`, `compute_psnr_ssim` and `load_checkpoint`.
 - Moved implementations to named modules and removed forwarding imports from subpackages. The top-level Python API and CLI remain available.
@@ -18,7 +19,7 @@
 - Reduced repeated work in content normalization, SSIM, loss reporting and best-weight exports.
 - Training and evaluation now load pinned Hub or local Parquet snapshots on demand through the Arrow cache, without a separate extraction step.
 - Replaced the flat recipes with explicit model, data, training, optimizer, loss and evaluation sections.
-- Reserved a fixed ImageNet holdout for checkpoint selection. Set5, Set14 and BSDS100 are independent reporting benchmarks.
+- Reserved a fixed ImageNet holdout for checkpoint selection. Set5, Set14 and BSD100 are independent reporting benchmarks.
 - Added LPIPS selection for SRGAN, separate best weights per measured selection metric and per-benchmark sample counts.
 - Moved clipping out of the generator so pixel loss retains gradients outside the display range.
 - Unified the SRResNet and SRGAN updates, skipped disabled networks and recorded successful optimizer updates separately from batches.

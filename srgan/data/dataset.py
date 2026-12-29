@@ -29,7 +29,7 @@ from torch.utils.data import DataLoader, Dataset, DistributedSampler
 from srgan.config import Config, DatasetSource
 from srgan.utils.image import bgr_to_tensor, crop_patch, downsample_image
 
-BENCHMARK_SIZES = {"set5": 5, "set14": 14, "bsds100": 100}
+BENCHMARK_SIZES = {"set5": 5, "set14": 14, "bsd100": 100}
 
 
 class _ParquetDataset(Dataset):

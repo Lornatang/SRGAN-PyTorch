@@ -60,7 +60,7 @@ def test_dataset_rejects_incomplete_or_malformed_shards(tmp_path, file):
         BenchmarkDataset(DatasetSource(str(tmp_path)), 2)
 
 
-@pytest.mark.parametrize("name,count", [("Set5", 1), ("Set14", 13), ("Set5", 6), ("BSDS100", 99)])
+@pytest.mark.parametrize("name,count", [("Set5", 1), ("Set14", 13), ("Set5", 6), ("BSD100", 99)])
 def test_benchmark_dataset_requires_expected_pair_count(tmp_path, name, count):
     """Check the exact image count required by each named benchmark.
 
