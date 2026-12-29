@@ -52,7 +52,6 @@ data:
   train:
     dataset: /data/ImageNet
     split: validation
-  holdout: 100
   batch_size: 16
   patch_size: 96
   workers: 4
@@ -78,12 +77,8 @@ the split and schema on load. Images are decoded as they are read. For evaluatio
 
 ### Training and validation
 
-The ImageNet classification split is called `validation`. The reader accepts any number of originals that
-leaves room for a full training batch after reserving the holdout. It orders the filenames by the SHA-256
-digest of their UTF-8 bytes. The first `data.holdout` names form a fixed validation set across seeds, scales
-and stages. The pinned snapshot has 4,891 originals, leaving 4,791 for training and 100 for validation.
-The split separates filenames within this run. It gives no guarantee about the training history of
-externally supplied weights.
+The ImageNet classification split is called `validation`. All 4,891 originals in the pinned snapshot
+belong to the training pool. A custom training split must contain at least one global batch.
 
 Each training crop is determined by the seed, epoch and filename. Crops preserve the original orientation.
 Short axes are extended by repeating edge pixels. OpenCV decodes BGR and the loader converts it to RGB
@@ -91,21 +86,21 @@ before batching. Workers send uint8 targets. The training device normalizes both
 and generates the low-resolution input with antialiased bicubic filtering in FP32. A 96 × 96 target gives a
 48 × 48, 24 × 24 or 12 × 12 input.
 
-For validation, each held-out original yields one centered square with no random augmentation. Its side
-is the shorter axis rounded down to a multiple of eight and limited to 64–256 pixels, with edge extension
-if needed. Each process groups equal-size targets and caches the resulting LR and GT batches in host memory.
-Standalone benchmarks read the supplied full LR and GT images at the requested scale, one pair at a time.
+Validation and standalone evaluation use the same stored LR and GT pairs at the requested scale.
+Each epoch evaluates all 119 pairs in the default benchmarks. Each rank decodes its pairs once and
+caches full images in host memory, grouping them by dataset, height and width. Standalone evaluation
+reads one pair at a time.
 
 ## Recipes
 
 | Section | Behavior |
 | --- | --- |
 | `model` | Set the stage, scale, channels, residual blocks and initial weights. Published generators use 64 channels and 16 blocks. |
-| `data` | Set the source, holdout, batches, workers, prefetch and patch size. The patch size must be divisible by the scale. |
+| `data` | Set the source, batch sizes, workers, prefetch and patch size. The patch size must be divisible by the scale. |
 | `train` | Set epochs, seed, logging interval, EMA decay and buffer policy. |
 | `optimizer` | Adam uses `lr` and `eps` (1e-8 at 4×, 1e-4 at 2× and 8×). Each milestone multiplies the learning rate by `gamma`. |
 | `loss` | SRResNet uses pixel MSE. SRGAN uses VGG content and adversarial losses with the pixel term disabled. |
-| `evaluation` | `selection_metric` selects `best.pt`, `benchmarks` lists independent datasets and `y_only` sets the PSNR and SSIM color space. |
+| `evaluation` | `selection_metric` selects `best.pt`, `benchmarks` lists validation datasets and `y_only` sets the PSNR and SSIM color space. |
 
 ### Two-stage training
 
@@ -113,18 +108,18 @@ The 4× recipes follow [Ledig et al., Sections 2.2 and 3.2–3.4](https://arxiv.
 The project also provides 2× and 8×, uses the pinned ImageNet subset and keeps RGB targets in [0, 1].
 Each recipe specifies fixed epoch counts and uses the global batch size across ranks.
 
-With 4,791 training images and a batch size of 16, each epoch has 299 full batches.
-The sampler shuffles the data and drops the last seven images of each permutation.
+With 4,891 training images and a batch size of 16, each epoch has 305 full batches.
+The sampler shuffles the data each epoch and drops the last 11 images of that permutation.
 For the default recipes, each phase rounds its target batch count up to whole epochs.
 
 | Phase | Target updates | Epochs | Scheduled batches | Adam learning rate |
 | --- | ---: | ---: | ---: | ---: |
-| SRResNet | 1,000,000 | 1–3,345 | 1,000,155 | 1e-4 |
-| SRGAN before decay | 100,000 | 1–335 | 100,165 | 1e-4 |
-| SRGAN after decay | 100,000 | 336–670 | 100,165 | 1e-5 |
+| SRResNet | 1,000,000 | 1–3,279 | 1,000,095 | 1e-4 |
+| SRGAN before decay | 100,000 | 1–328 | 100,040 | 1e-4 |
+| SRGAN after decay | 100,000 | 329–656 | 100,040 | 1e-5 |
 
-If the dataset size, holdout or global batch size changes, recompute the budgets with
-`ceil(target_updates / floor((rows - holdout) / batch_size))` per phase. Set `train.epochs` to the sum
+If the dataset size or global batch size changes, recompute the budgets with
+`ceil(target_updates / floor(rows / batch_size))` per phase. Set `train.epochs` to the sum
 of the phase lengths and `optimizer.milestones` to the completed epochs before each decay.
 AMP may skip optimizer steps. Check the accepted update counts in `metrics.csv`.
 
@@ -173,13 +168,15 @@ torchrun --standalone --nproc-per-node=2 --module srgan train --config configs/s
 CUDA ranks use NCCL and select their device from `LOCAL_RANK`. CPU ranks use Gloo. The global batch size
 must be divisible by the process count. For example, two ranks receive eight patches each with a batch of 16.
 Each rank keeps local BatchNorm statistics during training. Before validation, ranks synchronize buffers from
-rank zero. They partition the holdout without padding and sum scores and sample counts across ranks.
+rank zero. They partition each benchmark without padding and sum its scores and image counts across ranks.
 Only rank zero writes logs and model files. Make the same inputs and resume path visible to every rank.
 
 ### Checkpoint selection
 
-Training selects checkpoints using only the fixed ImageNet holdout. SRResNet defaults to maximizing
-PSNR and SRGAN to minimizing LPIPS. With LPIPS enabled, both extrema are tracked independently.
+At the end of each epoch, the trainer computes a per-image mean for each dataset in `evaluation.benchmarks`
+and averages those means with equal weight. Set5, Set14 and BSD100 each contribute one third by default.
+SRResNet maximizes mean PSNR and SRGAN minimizes mean LPIPS. With LPIPS enabled, both extrema are tracked independently.
+These datasets participate in selection. Use separate data for an independent test of the selected checkpoint.
 Use `train.ema_decay: null` to disable EMA. With EMA active, validation and generator exports use the
 averaged parameters. By default the live BatchNorm running statistics are copied at each accepted generator
 update. Set `train.ema_buffers` to `true` to include buffers in averaging.
@@ -191,7 +188,7 @@ Each fresh run creates `results/train/<recipe-name>/<timestamp>/`.
 | File | Contents |
 | --- | --- |
 | `config.yaml`, `environment.json` | Recipe, Python, libraries, device, backend, precision, optimizer, rank count and Git revision |
-| `data.json` | Training source, split, resolved revision, shard hashes, counts and validation filenames |
+| `data.json` | Training and benchmark sources, splits, resolved revisions, shard hashes and image counts |
 | `metrics.csv`, `tensorboard/` | Epoch scores, optimizer update counts in CSV and training losses in TensorBoard |
 | `best.pt` | Generator selected by the configured metric |
 | `best_psnr.pt`, `best_lpips.pt` | Best generator for each measured selection metric |
@@ -221,10 +218,13 @@ srgan evaluate --config configs/srgan-x4.yaml --weights results/train/srgan-x4/R
 
 The checkpoint takes priority over `model.initial_weights`. Keep the device type and process count the same.
 For distributed runs, use the same `torchrun` launch prefix and provide `--resume` with the shared checkpoint.
-You may change the target epoch, logging interval, worker count, prefetch factor, validation batch size and
-reporting benchmarks. The crop sequence is independent of worker scheduling. Resume checks the training source,
-shard hashes, holdout filenames and training settings. If you supplied a custom feature extractor, pass it again
+You may change the target epoch, logging interval, worker count, prefetch factor and validation batch size.
+The crop sequence is independent of worker scheduling. Resume checks the training source, validation benchmarks,
+shard hashes and training settings. If you supplied a custom feature extractor, pass it again
 with the same module representation and weights.
+
+Runs that reserved ImageNet images for validation used a different training pool and selection metric history.
+Start a fresh run with the new recipes. Standalone generator weights remain usable for initialization.
 
 ## Evaluation protocol
 

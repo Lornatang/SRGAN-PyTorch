@@ -37,7 +37,7 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     assert config.model.scale == scale and config.model.stage == stage
     assert config.data.train.dataset == "ChangyuLiu/ImageNet"
     assert config.data.train.split == "validation"
-    assert config.data.train.revision and config.data.holdout == 100
+    assert config.data.train.revision
     assert config.data.prefetch_factor == 2 and config.data.validation_batch_size == 8
     assert config.evaluation.benchmarks == EvaluationConfig().benchmarks
     assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14", "BSD100"]
@@ -47,12 +47,12 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     assert config.data.patch_size == 96 and config.data.batch_size == 16
     assert config.train.ema_decay == 0.999 and not config.train.ema_buffers
     assert config.optimizer.lr == 1e-4
-    batches = (4891 - config.data.holdout) // config.data.batch_size
+    batches = 4891 // config.data.batch_size
     if stage == "srgan":
         assert config.loss == LossConfig(0, 1, 0.001)
         assert config.model.initial_weights == f"results/pretrained_models/srresnet-x{scale}.pt"
         assert config.evaluation.selection_metric == "lpips"
-        assert config.train.epochs == 670 and config.optimizer.milestones == (335,)
+        assert config.train.epochs == 656 and config.optimizer.milestones == (328,)
         assert config.optimizer.gamma == 0.1
         first = config.optimizer.milestones[0]
         for duration in (first, config.train.epochs - first):
@@ -60,7 +60,7 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     else:
         assert config.evaluation.selection_metric == "psnr"
         assert config.loss == LossConfig(1, 0, 0) and not config.optimizer.milestones
-        assert config.train.epochs == 3345
+        assert config.train.epochs == 3279
         assert (config.train.epochs - 1) * batches < 1_000_000 <= config.train.epochs * batches
     saved = Path(tmp_path, "recipe.yaml")
     saved.write_text(yaml.safe_dump(asdict(config)))
@@ -74,7 +74,6 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
         {"data": DataConfig(patch_size=95)},
         {"data": DataConfig(batch_size=0)},
         {"data": DataConfig(workers=-1)},
-        {"data": DataConfig(holdout=0)},
         {"data": DataConfig(prefetch_factor=0)},
         {"data": DataConfig(validation_batch_size=False)},
         {"train": TrainingConfig(ema_buffers="false")},
@@ -114,6 +113,7 @@ def test_config_rejects_invalid_values(options):
         "train: {compile: true}",
         "optimizer: {fused: false}",
         "data: {persistent_workers: true}",
+        "data: {holdout: 100}",
     ],
 )
 def test_load_config_rejects_invalid_yaml(tmp_path, bad):
@@ -129,14 +129,13 @@ def test_load_config_rejects_invalid_yaml(tmp_path, bad):
         load_config(path)
 
 
-def test_resume_settings_ignore_reporting_and_loader_options(sample_config):
-    """Verify that only the holdout change affects resume compatibility.
+def test_resume_settings_require_matching_benchmarks(sample_config):
+    """Require the same selection benchmarks while allowing loader tuning.
 
     Args:
-        sample_config (Config): Training recipe with three originals and one held-out image.
+        sample_config (Config): Training recipe with two local benchmarks.
     """
     settings = sample_config.build_resume_settings()
-    loader_data = replace(sample_config.data, workers=3, prefetch_factor=4)
-    assert settings == replace(sample_config, evaluation=EvaluationConfig()).build_resume_settings()
+    loader_data = replace(sample_config.data, workers=3, prefetch_factor=4, validation_batch_size=1)
+    assert settings != replace(sample_config, evaluation=EvaluationConfig()).build_resume_settings()
     assert settings == replace(sample_config, data=loader_data).build_resume_settings()
-    assert settings != replace(sample_config, data=replace(sample_config.data, holdout=2)).build_resume_settings()

@@ -154,15 +154,22 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     assert first["states"]["generator_optimizer"]["param_groups"][0]["lr"] == pytest.approx(1e-5)
     assert Path(run, "discriminator.pt").exists() == (stage == "srgan")
     assert Path(run, "environment.json").is_file() and load_config(Path(run, "config.yaml")) == cfg
-    assert len(json.loads(Path(run, "data.json").read_text())["holdout"]) == 1
+    metadata = json.loads(Path(run, "data.json").read_text())
+    assert metadata == first["settings"]["dataset"]
+    assert metadata["train"]["rows"] == 3 and set(metadata["benchmarks"]) == {"A", "B"}
     assert Path(run, "best_psnr.pt").read_bytes() == Path(run, "best.pt").read_bytes()
     with Path(run, "metrics.csv").open() as handle:
         row = next(csv.DictReader(handle))
+    scores = evaluate(cfg, Path(run, "generator.pt"), device="cpu")
     events = EventAccumulator(str(Path(run, "tensorboard"))).Reload()
     for key in ("psnr", "ssim"):
-        assert float(row[f"holdout/{key}"]) == float(row[key]) == first["progress"][key]
+        mean = (float(row[f"A/{key}"]) + float(row[f"B/{key}"])) / 2
+        assert mean == float(row[key]) == first["progress"][key]
         assert events.Scalars(f"validation/{key}")[0].value == pytest.approx(float(row[key]))
-    assert "A/psnr" not in row and "B/psnr" not in row
+        for name in ("A", "B"):
+            logged = float(row[f"{name}/{key}"])
+            assert events.Scalars(f"validation/{name}/{key}")[0].value == pytest.approx(logged)
+            assert scores["datasets"][name][key] == pytest.approx(logged, abs=1e-4)
     extended = replace(fresh, train=replace(cfg.train, epochs=2))
     resumed = train(extended, resume=Path(run, "last.pt"), device="cpu", features=features)
     last = torch.load(Path(resumed, "last.pt"), weights_only=True)
@@ -254,10 +261,10 @@ def test_resumed_training_matches_continuous_run(sample_config, tmp_path, worker
 
 @pytest.mark.skipif(sys.platform != "linux" or not torch.distributed.is_gloo_available(), reason="Requires Linux with Gloo")
 def test_distributed_training_restores_both_ranks(sample_config, tmp_path):
-    """Exercise both DDP optimizers and an empty holdout shard with two CPU ranks.
+    """Exercise both DDP optimizers and an empty benchmark shard with two CPU ranks.
 
     Args:
-        sample_config (Config): Two training samples and one validation sample.
+        sample_config (Config): Three training samples and benchmarks of one and two pairs.
         tmp_path (Path): Directory for the recipe and shared run.
     """
     cfg = make_srgan_config(sample_config)
@@ -282,7 +289,8 @@ def test_distributed_training_restores_both_ranks(sample_config, tmp_path):
     assert last["progress"]["generator_updates"] == last["progress"]["discriminator_updates"] == 2
     assert last["states"]["generator"].keys() == load_weights(Path(run, "generator.pt")).state_dict().keys()
     with Path(run, "metrics.csv").open() as handle:
-        assert [float(row["holdout/num_images"]) for row in csv.DictReader(handle)] == [1, 1]
+        counts = [(int(row["A/num_images"]), int(row["B/num_images"])) for row in csv.DictReader(handle)]
+        assert counts == [(1, 2), (1, 2)]
 
 
 @pytest.mark.parametrize("buffers", [False, True])
@@ -329,7 +337,8 @@ def test_cli_runs_training_evaluation_and_prediction(sample_config, tmp_path, mo
     recipe_path = Path(tmp_path, "small.yaml")
     recipe_path.write_text(yaml.safe_dump(asdict(sample_config)))
     main(["train", "--config", str(recipe_path), "--device", "cpu"])
-    assert "holdout" in capsys.readouterr().out
+    log = capsys.readouterr().out
+    assert "Epoch 1 A " in log and "Epoch 1 B " in log
     path = next(Path("results", "train", "srresnet-x2").glob("*/generator.pt"))
     main(["evaluate", "--config", str(recipe_path), "--weights", str(path), "--device", "cpu", "--datasets", "B"])
     scores = json.loads(capsys.readouterr().out)

@@ -155,32 +155,37 @@ def test_training_dataset_requires_numbered_shards_and_accepts_new_sizes(tmp_pat
     Args:
         tmp_path (Path): Temporary snapshot directory.
         monkeypatch (pytest.MonkeyPatch): Resolves the repository to the synthetic snapshot.
-        sample_config (Config): Training recipe reserving one validation image.
+        sample_config (Config): Training recipe with a global batch of two.
     """
     source = DatasetSource("ChangyuLiu/ImageNet", "validation")
     config = replace(sample_config, data=replace(sample_config.data, train=source))
     monkeypatch.setattr("srgan.data.dataset.snapshot_download", Mock(return_value=str(tmp_path)))
     rows = [{"filename": f"{i}.png", "image": make_image_pair()["gt"]} for i in range(3)]
     path = write_shard(tmp_path, rows, "validation-00000-of-00001.parquet")
-    assert len(TrainingDataset(config)) == 2
+    assert len(TrainingDataset(config)) == len(rows)
+    with pytest.raises(ValueError, match="global batch"):
+        TrainingDataset(replace(config, data=replace(config.data, batch_size=4)))
     path.rename(Path(tmp_path, path.name))
     write_shard(tmp_path, rows, "validation.parquet")
     with pytest.raises(FileNotFoundError, match="Parquet"):
         TrainingDataset(config)
 
 
-def test_training_data_keeps_holdout_disjoint_and_crops_repeatable(sample_config):
-    """Check that training crops vary while the separate holdout stays fixed.
+def test_training_data_uses_all_originals_and_stored_validation_pairs(sample_config):
+    """Keep every original for repeatable crops and use the stored benchmark inputs.
 
     Args:
-        sample_config (Config): Training recipe with three originals and one held-out image.
+        sample_config (Config): Training recipe with three originals and two benchmarks.
     """
+    pair = make_image_pair(value=0) | {"lr": make_image_pair(value=255)["lr"]}
+    write_shard(Path(sample_config.evaluation.benchmarks[0].dataset), [pair])
     train, val, metadata = build_training_data(sample_config, torch.device("cpu"))
-    assert len(train.dataset) == 2 and len(val) == 1
-    assert set(train.dataset.indices).isdisjoint(train.dataset.holdout)
-    assert metadata["holdout"] == val[0]["name"]
-    assert metadata["sha256"] and metadata["training_images"] == 2
-    torch.testing.assert_close(val[0]["lr"], downsample_image(val[0]["gt"], sample_config.model.scale))
+    assert len(train.dataset) == metadata["train"]["rows"] == 3
+    assert {sample["name"] for sample in train.dataset} == {"0.png", "1.png", "2.png"}
+    assert metadata["train"]["sha256"] and metadata["benchmarks"]["A"]["sha256"]
+    assert {name: info["num_images"] for name, info in metadata["benchmarks"].items()} == {"A": 1, "B": 2}
+    assert val["A"][0]["lr"].eq(1).all() and val["A"][0]["gt"].eq(0).all()
+    assert val["B"][0]["gt"].shape == (2, 3, 64, 80)
     initial = train.dataset[0]["gt"]
     torch.testing.assert_close(train.dataset[0]["gt"], initial)
     train.dataset.epoch.fill_(1)
@@ -189,30 +194,33 @@ def test_training_data_keeps_holdout_disjoint_and_crops_repeatable(sample_config
     torch.testing.assert_close(train.dataset[0]["gt"], initial)
 
 
-def test_training_data_groups_holdout_and_partitions_global_batches(sample_config, tmp_path):
-    """Keep same-size batches and partition each image exactly once across ranks.
+def test_training_data_groups_benchmarks_and_partitions_global_batches(sample_config, tmp_path):
+    """Group pairs by both dimensions and partition them without padding across ranks.
 
     Args:
         sample_config (Config): Small recipe with a global training batch of two.
-        tmp_path (Path): Directory for originals with two distinct crop sizes.
+        tmp_path (Path): Directory for benchmark images with equal widths and different heights.
     """
-    rows = [{"filename": f"{i}.png", "image": encode_image(np.zeros((80 + i % 2 * 8, 96, 3), np.uint8))} for i in range(9)]
-    write_shard(tmp_path, rows)
-    data = replace(sample_config.data, train=DatasetSource(str(tmp_path)), holdout=7, validation_batch_size=2)
-    cfg = replace(sample_config, data=data)
+    rows = [make_image_pair(f"{i}.png") for i in range(7)]
+    for pair in rows[::2]:
+        pair["lr"] = encode_image(np.zeros((36, 40, 3), np.uint8))
+        pair["gt"] = encode_image(np.zeros((72, 80, 3), np.uint8))
+    write_shard(Path(tmp_path, "B"), rows)
+    cfg = replace(sample_config, data=replace(sample_config.data, validation_batch_size=2))
     device = torch.device("cpu")
     full, batches, metadata = build_training_data(cfg, device)
-    assert sorted(len(batch["name"]) for batch in batches) == [1, 2, 2, 2]
-    assert {batch["gt"].shape[-1] for batch in batches} == {80, 88}
+    assert sorted(len(batch["name"]) for batch in batches["B"]) == [1, 2, 2, 2]
+    assert {batch["gt"].shape[-2] for batch in batches["B"]} == {64, 72}
     originals = []
     validation = []
     for rank in range(2):
         train, val, info = build_training_data(cfg, device, rank=rank, world_size=2)
         assert info == metadata and train.batch_size == 1
         originals.extend(next(iter(train))["name"])
-        validation.extend(name for batch in val for name in batch["name"])
+        assert len(val["A"]) == 1 - rank
+        validation.extend(name for batch in val["B"] for name in batch["name"])
     assert sorted(originals) == sorted(next(iter(full))["name"])
-    assert sorted(validation) == sorted(metadata["holdout"])
+    assert sorted(validation) == [row["filename"] for row in rows]
     with pytest.raises(ValueError, match="divisible"):
         build_training_data(cfg, device, world_size=3)
 
@@ -222,7 +230,7 @@ def test_training_data_batches_uint8_crops_before_downsampling(sample_config, sc
     """Verify that each low-resolution input comes from its corresponding target crop.
 
     Args:
-        sample_config (Config): Training recipe with three originals and one held-out image.
+        sample_config (Config): Training recipe with three originals and two benchmarks.
         scale (int): Upscaling factor under test.
     """
     cfg = replace(sample_config, model=replace(sample_config.model, scale=scale))

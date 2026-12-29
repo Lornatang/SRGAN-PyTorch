@@ -10,7 +10,6 @@ data:
     dataset: ChangyuLiu/ImageNet
     split: validation
     revision: 2eeae33e131bf1db85641c447f20e2a5575480d1
-  holdout: 100
   patch_size: 96
   batch_size: 16
   workers: 4
@@ -18,7 +17,7 @@ data:
   validation_batch_size: 8
 
 train:
-  epochs: 670
+  epochs: 656
   seed: 0
   ema_decay: 0.999
   ema_buffers: false
@@ -27,7 +26,7 @@ train:
 optimizer:
   lr: 0.0001
   eps: 1.0e-08
-  milestones: [335]
+  milestones: [328]
   gamma: 0.1
 
 loss:

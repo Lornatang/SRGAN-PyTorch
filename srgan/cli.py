@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     models = [Path(name).stem for name in CHECKSUMS]
     download.add_argument("model", choices=[*models, "all"], help="A published model or all nine assets")
     training = commands.add_parser("train", help="Train or resume a model")
-    evaluation = commands.add_parser("evaluate", help="Score held-out benchmarks")
+    evaluation = commands.add_parser("evaluate", help="Score the selected benchmarks")
     prediction = commands.add_parser("predict", help="Upscale a file or image directory")
     for command in (training, evaluation, prediction):
         command.add_argument("--device", default="auto", help="auto, cpu or a CUDA device such as cuda:0")

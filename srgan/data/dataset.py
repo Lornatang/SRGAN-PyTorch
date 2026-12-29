@@ -14,7 +14,6 @@
 import hashlib
 import random
 import re
-from itertools import batched
 from pathlib import Path
 
 import cv2
@@ -24,10 +23,10 @@ import pyarrow.parquet as pq
 import torch
 from datasets.arrow_dataset import Dataset as ArrowDataset
 from huggingface_hub import snapshot_download
-from torch.utils.data import DataLoader, Dataset, DistributedSampler
+from torch.utils.data import DataLoader, Dataset, DistributedSampler, default_collate
 
 from srgan.config import Config, DatasetSource
-from srgan.utils.image import bgr_to_tensor, crop_patch, downsample_image
+from srgan.utils.image import bgr_to_tensor, crop_patch
 
 BENCHMARK_SIZES = {"set5": 5, "set14": 14, "bsd100": 100}
 
@@ -36,7 +35,7 @@ class _ParquetDataset(Dataset):
     """Read a complete split of numbered Parquet shards into memory-mapped Arrow tables."""
 
     columns: tuple[str, ...]
-    indices: list[int]
+    indices: range | list[int]
 
     def __init__(self, source: DatasetSource):
         """Validate the split and select the columns required by its dataset.
@@ -123,27 +122,26 @@ class _ParquetDataset(Dataset):
 
 
 class TrainingDataset(_ParquetDataset):
-    """Sample repeatable training patches from originals outside the fixed holdout."""
+    """Sample repeatable training patches from the entire source split."""
 
     columns = ("filename", "image")
 
     def __init__(self, config: Config):
-        """Partition the snapshot by filename digest independently of scale and seed.
+        """Load every original and initialize deterministic crop sampling.
 
         Args:
-            config (Config): Training source, partition, patch size and crop seed.
+            config (Config): Training source, batch size, patch size and crop seed.
 
         Raises:
-            ValueError: If filenames repeat or the holdout leaves less than a full batch.
+            ValueError: If filenames repeat or the split cannot fill one global batch.
         """
         data = config.data
         super().__init__(data.train)
         if len(set(map(str.casefold, self.names))) != len(self.names):
             raise ValueError("Duplicate training image name")
-        if len(self.names) - data.holdout < data.batch_size:
-            raise ValueError("Training images must fill at least one batch after reserving holdout")
-        order = sorted(range(len(self.names)), key=lambda i: hashlib.sha256(self.names[i].encode()).digest())
-        self.holdout, self.indices = order[: data.holdout], order[data.holdout :]
+        if len(self.names) < data.batch_size:
+            raise ValueError("Training images must fill at least one global batch")
+        self.indices = range(len(self.names))
         self.patch_size = data.patch_size
         self.seed = config.train.seed
         self.epoch = torch.zeros((), dtype=torch.long)
@@ -154,7 +152,7 @@ class TrainingDataset(_ParquetDataset):
         """Crop a target independently of worker scheduling and rank assignment.
 
         Args:
-            index (int): Position within the training partition.
+            index (int): Position within the training split.
 
         Returns:
             dict: RGB uint8 target and filename for batched downsampling.
@@ -227,17 +225,19 @@ def _initialize_worker(worker_id: int) -> None:
     torch.set_num_threads(1)
 
 
-def build_training_data(config: Config, device: torch.device, *, rank: int = 0, world_size: int = 1) -> tuple[DataLoader, list[dict], dict]:
-    """Build a sharded training loader and cache validation batches by size.
+def build_training_data(
+    config: Config, device: torch.device, *, rank: int = 0, world_size: int = 1
+) -> tuple[DataLoader, dict[str, list[dict]], dict]:
+    """Build a sharded training loader and cache full-image pairs by benchmark and shape.
 
     Args:
-        config (Config): Recipe defining the input snapshot, holdout and global batch size.
+        config (Config): Recipe defining the training split, validation benchmarks and batch sizes.
         device (torch.device): Target device for the batches.
         rank (int, optional): Process index within the training group.
         world_size (int, optional): Number of processes sharing a global batch.
 
     Returns:
-        tuple[DataLoader, list[dict], dict]: Training loader, cached holdout batches and
+        tuple[DataLoader, dict[str, list[dict]], dict]: Training loader, cached benchmark batches and
             identical dataset metadata on every rank.
 
     Raises:
@@ -248,7 +248,7 @@ def build_training_data(config: Config, device: torch.device, *, rank: int = 0, 
         raise ValueError("Use a valid rank and a global batch_size divisible by world_size")
     train_data = TrainingDataset(config)
     pin = device.type == "cuda"
-    sampler = DistributedSampler(train_data, world_size, rank, shuffle=True, seed=config.train.seed, drop_last=True)
+    sampler: DistributedSampler[dict] = DistributedSampler(train_data, world_size, rank, shuffle=True, seed=config.train.seed, drop_last=True)
     training = DataLoader(
         train_data,
         batch_size=data.batch_size // world_size,
@@ -263,18 +263,22 @@ def build_training_data(config: Config, device: torch.device, *, rank: int = 0, 
         worker_init_fn=_initialize_worker,
     )
 
-    # Cache only this rank's pairs. Do not pad the holdout to equalize ranks.
-    groups: dict[int, list[tuple[str, torch.Tensor]]] = {}
-    for row in train_data.holdout[rank::world_size]:
-        gt = bgr_to_tensor(crop_patch(train_data.decode_image("image", row)))
-        groups.setdefault(gt.size(-1), []).append((train_data.names[row], gt))
-    holdout = []
-    for group in groups.values():
-        for batch in batched(group, data.validation_batch_size):
-            gt = torch.stack([image for _, image in batch])
-            lr = downsample_image(gt, config.model.scale)
-            if pin:
-                gt, lr = gt.pin_memory(), lr.pin_memory()
-            holdout.append({"name": [name for name, _ in batch], "gt": gt, "lr": lr})
-    names = [train_data.names[row] for row in train_data.holdout]
-    return training, holdout, {**train_data.metadata, "training_images": len(train_data), "holdout": names}
+    validation: dict[str, list[dict]] = {}
+    benchmarks = {}
+    for source in config.evaluation.benchmarks:
+        dataset = BenchmarkDataset(source, config.model.scale)
+        benchmarks[source.name] = {**dataset.metadata, "num_images": len(dataset)}
+        # Keep every benchmark on every rank for reductions, even when this rank has no pairs.
+        validation[source.name] = []
+        groups: dict[torch.Size, list[dict]] = {}
+        for index in range(rank, len(dataset), world_size):
+            pair = dataset[index]
+            groups.setdefault(pair["gt"].shape, []).append(pair)
+        for group in groups.values():
+            for start in range(0, len(group), data.validation_batch_size):
+                batch = default_collate(group[start : start + data.validation_batch_size])
+                if pin:
+                    batch["gt"] = batch["gt"].pin_memory()
+                    batch["lr"] = batch["lr"].pin_memory()
+                validation[source.name].append(batch)
+    return training, validation, {"train": train_data.metadata, "benchmarks": benchmarks}

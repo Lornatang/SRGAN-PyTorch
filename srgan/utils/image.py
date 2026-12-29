@@ -73,30 +73,25 @@ def save_image(path: Path, bgr: np.ndarray) -> None:
         raise OSError(f"Cannot write image: {path}")
 
 
-def crop_patch(image: np.ndarray, size: int | None = None, *, rng: random.Random | None = None) -> np.ndarray:
-    """Extract a random training patch or a deterministic validation crop.
+def crop_patch(image: np.ndarray, size: int, *, rng: random.Random | None = None) -> np.ndarray:
+    """Extract a random training patch.
 
     Args:
         image (np.ndarray): Decoded uint8 BGR image in HWC layout.
-        size (int | None, optional): Training patch side in pixels. Omit for a
-            centered validation patch divisible by eight and bounded to 64–256 pixels.
+        size (int): Training patch side in pixels.
         rng (random.Random | None, optional): Sample-specific random stream for training.
 
     Returns:
         np.ndarray: Square BGR crop with replicated edge padding as needed.
     """
     height, width = image.shape[:2]
-    side = size if size is not None else max(64, min(256, min(height, width) // 8 * 8))
-    if min(height, width) < side:
-        image = cv2.copyMakeBorder(image, 0, max(0, side - height), 0, max(0, side - width), cv2.BORDER_REPLICATE)
-    if size is None:
-        top, left = ((length - side) // 2 for length in image.shape[:2])
-        return image[top : top + side, left : left + side]
+    if min(height, width) < size:
+        image = cv2.copyMakeBorder(image, 0, max(0, size - height), 0, max(0, size - width), cv2.BORDER_REPLICATE)
     if rng is None:
         rng = random.Random()
-    top = rng.randint(0, image.shape[0] - side)
-    left = rng.randint(0, image.shape[1] - side)
-    return image[top : top + side, left : left + side]
+    top = rng.randint(0, image.shape[0] - size)
+    left = rng.randint(0, image.shape[1] - size)
+    return image[top : top + size, left : left + size]
 
 
 @lru_cache(maxsize=128)

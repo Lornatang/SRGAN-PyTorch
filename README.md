@@ -61,12 +61,13 @@ image extraction step. Use a [local Parquet snapshot](docs/experiments.md#inputs
 
 | Source | Split | Use |
 | --- | --- | --- |
-| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,791 training originals and 100 fixed validation images |
+| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,891 training originals |
 | [ChangyuLiu/Set5](https://huggingface.co/datasets/ChangyuLiu/Set5) | `test` | 5 stored bicubic pairs per scale |
 | [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
 | [ChangyuLiu/BSD100](https://huggingface.co/datasets/ChangyuLiu/BSD100) | `test` | 100 stored bicubic pairs per scale |
 
-Training loads only the ImageNet snapshot. Evaluation loads only the selected benchmarks.
+Training uses all ImageNet originals and validates on Set5, Set14 and BSD100 after each epoch.
+The standalone evaluation command loads only the selected benchmarks.
 The reader resolves numbered shards inside each snapshot's `data/` directory. The benchmark
 repositories each contain `data/test-00000-of-00001.parquet`. Use the repository ID or the local snapshot root as `dataset`.
 
@@ -103,12 +104,12 @@ See the [evaluation protocol](docs/experiments.md#evaluation-protocol) for revis
 
 Each batch contains 16 random 96 × 96 RGB crops. The training device generates LR inputs with antialiased bicubic filtering.
 The recipes use Adam and fixed epochs. Each phase rounds the [paper's training budget](https://arxiv.org/pdf/1609.04802#page=6)
-up to full epochs at 299 batches per epoch on the pinned ImageNet split. See the [schedule calculation](docs/experiments.md#two-stage-training).
+up to full epochs at 305 batches per epoch on the pinned ImageNet split. See the [schedule calculation](docs/experiments.md#two-stage-training).
 
 | Stage | Epochs | Learning rate | Generator objective |
 | --- | ---: | --- | --- |
-| SRResNet | 3,345 | 1e-4 | Pixel MSE |
-| SRGAN | 670 | 1e-4 for epochs 1–335, 1e-5 for epochs 336–670 | Scaled VGG19 relu5_4 feature MSE + 0.001 × adversarial loss |
+| SRResNet | 3,279 | 1e-4 | Pixel MSE |
+| SRGAN | 656 | 1e-4 for epochs 1–328, 1e-5 for epochs 329–656 | Scaled VGG19 relu5_4 feature MSE + 0.001 × adversarial loss |
 
 ```shell
 python -m pip install -e ".[train]"
@@ -138,9 +139,9 @@ srgan download srresnet-x4
 srgan train --config configs/srgan-x4.yaml
 ```
 
-Training validates the EMA generator (decay 0.999) on the same 100 ImageNet originals after each epoch.
-SRResNet selects the highest PSNR. SRGAN uses frozen TorchVision VGG19 for training and SqueezeNet LPIPS
-for selection, keeping the lowest distance. Set5, Set14 and BSD100 stay separate from selection.
+Each epoch scores the EMA generator (decay 0.999) on the stored full-image pairs in Set5, Set14 and BSD100.
+The three dataset means have equal weight. SRResNet selects the highest mean PSNR and SRGAN the lowest mean SqueezeNet LPIPS.
+Report these scores as validation results because they determine checkpoint selection.
 
 Use `best.pt` for the selected generator, `generator.pt` for the final EMA generator and
 [`last.pt` for resuming training](docs/experiments.md#resume).

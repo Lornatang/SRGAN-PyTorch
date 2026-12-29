@@ -79,7 +79,7 @@ def sample_config(tmp_path):
         tmp_path (Path): Temporary directory for the three local snapshots.
 
     Returns:
-        Config: One-epoch recipe with two training images and one validation image.
+        Config: One-epoch recipe with three originals and two benchmarks of unequal size.
     """
     rng = np.random.default_rng(7)
     rows = [{"filename": f"{i}.png", "image": encode_image(rng.integers(0, 256, (105, 129, 3), dtype=np.uint8))} for i in range(3)]
@@ -87,11 +87,11 @@ def sample_config(tmp_path):
     benchmark_a = Path(tmp_path, "A")
     benchmark_b = Path(tmp_path, "B")
     write_shard(originals, rows, "validation-00000-of-00001.parquet")
-    write_shard(benchmark_a, [make_image_pair(value=0)])
-    write_shard(benchmark_b, [make_image_pair(), make_image_pair("b.png", value=230)])
+    write_shard(benchmark_a, [make_image_pair(scale=scale, value=0) for scale in (2, 4, 8)])
+    write_shard(benchmark_b, [make_image_pair(name, scale, value) for scale in (2, 4, 8) for name, value in (("a.png", 127), ("b.png", 230))])
     return Config(
         model=ModelConfig(scale=2, channels=8, blocks=1),
-        data=DataConfig(train=DatasetSource(str(originals), "validation"), holdout=1, workers=0, batch_size=2),
+        data=DataConfig(train=DatasetSource(str(originals), "validation"), workers=0, batch_size=2),
         train=TrainingConfig(epochs=1),
         optimizer=OptimizerConfig(milestones=(1,)),
         evaluation=EvaluationConfig(benchmarks=(DatasetSource(str(benchmark_a)), DatasetSource(str(benchmark_b)))),

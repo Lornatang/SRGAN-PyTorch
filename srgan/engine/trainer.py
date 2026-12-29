@@ -67,7 +67,7 @@ class Trainer:
             resume (Path | None, optional): Full checkpoint to restore in place of initial weights.
             features (nn.Module | None, optional): Custom extractor for the content loss.
                 The default uses VGG19 through relu5_4.
-            metadata (dict | None, optional): Dataset identity and holdout information
+            metadata (dict | None, optional): Training and benchmark snapshot identities
                 saved with the checkpoint and compared on resume.
 
         Raises:
@@ -229,7 +229,7 @@ class Trainer:
 
         Args:
             run (Path): Experiment directory for portable weights and the full checkpoint.
-            metrics (dict[str, float]): Mean PSNR, SSIM and optionally LPIPS on the holdout.
+            metrics (dict[str, float]): Equally weighted benchmark means for PSNR, SSIM and optionally LPIPS.
             executor (ThreadPoolExecutor): Single background checkpoint writer.
 
         Returns:
@@ -243,12 +243,12 @@ class Trainer:
             save_weights(paths[0], self.exported, copies=tuple(paths[1:]))
         return save_checkpoint(Path(run, "last.pt"), self.progress, self.components, self.settings, executor=executor)
 
-    def train_epochs(self, training: DataLoader, validation: list[dict], run: Path) -> None:
+    def train_epochs(self, training: DataLoader, validation: dict[str, list[dict]], run: Path) -> None:
         """Train through the target epoch and export the final networks.
 
         Args:
             training (DataLoader): Shuffled uint8 RGB target patches.
-            validation (list[dict]): Cached batches from this rank's holdout partition.
+            validation (dict[str, list[dict]]): Cached batches for this rank, grouped by benchmark.
             run (Path): Directory for logs, checkpoints and exported networks.
 
         Raises:
@@ -293,7 +293,7 @@ class Trainer:
                     if scheduler.optimizer in self.stepped:
                         scheduler.step()
 
-                # The holdout contains varying shapes. Avoid tuning each one separately.
+                # Avoid tuning cuDNN for each benchmark image shape.
                 if self.cuda:
                     torch.backends.cudnn.benchmark = False
                 # Local BatchNorm updates can differ. All shards must score the same exported network.
@@ -305,7 +305,7 @@ class Trainer:
                             if buffer.device.type == self.device.type:
                                 dist.broadcast(buffer, src=0)
                 metrics = evaluate_batches(
-                    self.exported, {"holdout": validation}, self.config, self.device, perceptual=self.perceptual, distributed=self.world_size > 1
+                    self.exported, validation, self.config, self.device, perceptual=self.perceptual, distributed=self.world_size > 1
                 )
                 if pending is not None:
                     pending.result()
@@ -331,8 +331,7 @@ def train(
 ) -> Path:
     """Start a new experiment or resume from an epoch boundary.
 
-    Checkpoint selection uses the fixed holdout from the training source. The reporting
-    benchmarks are loaded separately by the evaluation command.
+    Each configured benchmark contributes equally to checkpoint selection.
 
     Args:
         config (Config | str | Path): Validated recipe or path to a YAML file.

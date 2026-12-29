@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Set 3,345 SRResNet epochs and two 335-epoch SRGAN phases for the pinned ImageNet subset, with a tenfold decay after epoch 335.
+- Use all 4,891 ImageNet originals for training. Run SRResNet for 3,279 epochs and SRGAN for two 328-epoch phases.
 - Switched SRGAN to post-ReLU VGG19 features scaled by 1/12.75 and adversarial loss. Kept RGB in [0, 1] and EMA for validation and export.
 - Added `--initial-weights` for fine-tuning an SRResNet export. Fresh SRGAN runs require an initial generator.
-- Added `ChangyuLiu/BSD100` as an independent benchmark and reported PSNR and SSIM for all six v1.0.0 generators.
+- Added `ChangyuLiu/BSD100` and reported PSNR and SSIM for all six v1.0.0 generators.
 - Removed random rotations and flips from training crops.
 - Standardized internal names without aliases. Use `DatasetSource`, `TrainingConfig`, `BenchmarkDataset`, `TrainingProgress` and `EvaluationResult`.
 - Renamed internal helpers to describe their actions, including `build_training_data`, `evaluate_batches`, `compute_psnr_ssim` and `load_checkpoint`.
@@ -19,11 +19,10 @@
 - Reduced repeated work in content normalization, SSIM, loss reporting and best-weight exports.
 - Training and evaluation now load pinned Hub or local Parquet snapshots on demand through the Arrow cache, without a separate extraction step.
 - Replaced the flat recipes with explicit model, data, training, optimizer, loss and evaluation sections.
-- Reserved a fixed ImageNet holdout for checkpoint selection. Set5, Set14 and BSD100 are independent reporting benchmarks.
+- Select checkpoints by averaging the Set5, Set14 and BSD100 scores equally. Resuming requires the same benchmark snapshots.
 - Added LPIPS selection for SRGAN, separate best weights per measured selection metric and per-benchmark sample counts.
 - Moved clipping out of the generator so pixel loss retains gradients outside the display range.
 - Unified the SRResNet and SRGAN updates, skipped disabled networks and recorded successful optimizer updates separately from batches.
-- Consolidated related code within the existing packages. Training and validation share one ordered snapshot of the original images.
 - Added configurable prediction batches and tiled prediction. Image exports now round to the nearest 8-bit level.
 - Kept standalone v1 weights and introduced v3 training checkpoints with dataset, feature extractor, device and process count checks on resume.
 - Stabilized SSIM on flat patches and refreshed the Set5 and Set14 measurements.

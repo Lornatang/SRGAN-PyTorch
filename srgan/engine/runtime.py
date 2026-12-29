@@ -94,7 +94,7 @@ def save_run_metadata(run: Path, config: Config, device: torch.device, metadata:
         run (Path): Existing directory for the experiment.
         config (Config): Recipe with defaults applied.
         device (torch.device): Resolved training device.
-        metadata (dict): Source revision, shard hashes, counts and validation filenames.
+        metadata (dict): Training and benchmark sources, revisions, shard hashes and counts.
         backend (str): Training execution backend selected for this device.
     """
     environment = {

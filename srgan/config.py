@@ -83,20 +83,18 @@ class ModelConfig:
 
 @dataclass(frozen=True)
 class DataConfig:
-    """Configure the partition and sampling of full-resolution originals.
+    """Configure crop sampling, loader workers and batch sizes.
 
     Attributes:
         train (DatasetSource): Snapshot containing embedded high-resolution images.
-        holdout (int): Number of originals reserved for deterministic validation.
         patch_size (int): Side length of each training target in high-resolution pixels.
         batch_size (int): Global training batch size shared across all ranks.
         workers (int): Loader workers per rank. Zero loads samples in the main process.
         prefetch_factor (int): Number of training batches queued per worker.
-        validation_batch_size (int): Maximum same-size holdout batch per rank.
+        validation_batch_size (int): Maximum number of equal-size benchmark pairs per rank and batch.
     """
 
     train: DatasetSource = IMAGENET
-    holdout: int = 100
     patch_size: int = 96
     batch_size: int = 16
     workers: int = 4
@@ -116,7 +114,7 @@ class TrainingConfig:
         log_interval (int): Number of batches between training loss reports.
     """
 
-    epochs: int = 3345
+    epochs: int = 3279
     seed: int = 0
     ema_decay: float | None = 0.999
     ema_buffers: bool = False
@@ -157,12 +155,12 @@ class LossConfig:
 
 @dataclass(frozen=True)
 class EvaluationConfig:
-    """Configure validation scoring and independent benchmark reporting.
+    """Configure the shared benchmarks for validation and standalone evaluation.
 
     Attributes:
         selection_metric (str): Maximize PSNR or minimize LPIPS when selecting the best generator.
         y_only (bool): Compute PSNR and SSIM on BT.601 luminance when true and RGB otherwise.
-        benchmarks (tuple[DatasetSource, ...]): Paired snapshots for standalone evaluation.
+        benchmarks (tuple[DatasetSource, ...]): Paired snapshots with equal weight in the selection metric.
     """
 
     selection_metric: str = "psnr"
@@ -176,7 +174,7 @@ class Config:
 
     Attributes:
         model (ModelConfig): Training stage, architecture and initialization.
-        data (DataConfig): Training source, held-out partition and batching.
+        data (DataConfig): Training source, patch sampling and batching.
         train (TrainingConfig): Runtime settings and target epoch.
         optimizer (OptimizerConfig): Adam and learning rate schedule settings.
         loss (LossConfig): Generator loss coefficients.
@@ -204,7 +202,7 @@ class Config:
             raise ValueError("Invalid initial_weights")
         for obj, fields in (
             (m, ("scale", "channels", "blocks")),
-            (d, ("patch_size", "batch_size", "holdout", "workers", "prefetch_factor", "validation_batch_size")),
+            (d, ("patch_size", "batch_size", "workers", "prefetch_factor", "validation_batch_size")),
             (t, ("epochs", "seed", "log_interval")),
         ):
             for name in fields:
@@ -245,8 +243,7 @@ class Config:
 
         Returns:
             dict: Recipe fields that affect the training state or checkpoint selection.
-                The target epoch, logging, I/O settings, initial weights and standalone
-                benchmarks may change between invocations.
+                The target epoch, logging, I/O settings and initial weights may change between invocations.
         """
         settings = asdict(self)
         for section, name in (
@@ -256,7 +253,6 @@ class Config:
             ("data", "workers"),
             ("data", "prefetch_factor"),
             ("data", "validation_batch_size"),
-            ("evaluation", "benchmarks"),
         ):
             del settings[section][name]
         return settings

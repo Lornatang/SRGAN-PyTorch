@@ -53,7 +53,7 @@ def evaluate_batches(
         output (Path | None, optional): Parent directory for per-dataset predictions.
         perceptual (nn.Module | None, optional): LPIPS model accepting full RGB images
             scaled to [-1, 1]. Omit to compute only PSNR and SSIM.
-        distributed (bool, optional): Sum holdout scores and counts across disjoint rank partitions.
+        distributed (bool, optional): Sum each benchmark's scores and counts across disjoint rank partitions.
 
     Returns:
         EvaluationResult: Per-dataset counts and scores plus the mean of each metric.
