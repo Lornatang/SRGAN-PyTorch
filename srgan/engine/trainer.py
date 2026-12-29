@@ -14,6 +14,7 @@
 import random
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import datetime
 from importlib.util import find_spec
 from pathlib import Path
@@ -65,7 +66,7 @@ class Trainer:
             device (torch.device): Device for model parameters and training batches.
             resume (Path | None, optional): Full checkpoint to restore in place of initial weights.
             features (nn.Module | None, optional): Custom extractor for the content loss.
-                The default uses VGG19 through conv5_4 before the activation.
+                The default uses VGG19 through relu5_4.
             metadata (dict | None, optional): Dataset identity and holdout information
                 saved with the checkpoint and compared on resume.
 
@@ -99,12 +100,11 @@ class Trainer:
         self.discriminator = None
         self.d_optimizer: Adam | None = None
         self.d_forward: nn.Module | None = None
-        if config.loss.adversarial:
-            self.discriminator = Discriminator(model.channels)
-            self.d_optimizer, self.d_forward = self._register_model("discriminator", self.discriminator)
         self.settings = {**config.build_resume_settings(), "dataset": metadata, "world_size": self.world_size, "device_type": device.type}
         self.content = None
-        if config.loss.content:
+        if model.stage == "srgan":
+            self.discriminator = Discriminator(model.channels)
+            self.d_optimizer, self.d_forward = self._register_model("discriminator", self.discriminator)
             self.content = ContentLoss(features).to(device)
             self.settings["features"] = self.content.identity
             if self.cuda:
@@ -179,9 +179,8 @@ class Trainer:
     def train_batch(self, lr: torch.Tensor, gt: torch.Tensor) -> dict[str, torch.Tensor]:
         """Optimize the active losses and update the gradient scaler once per batch.
 
-        SRResNet uses only pixel loss. Both stages compute it on unclipped RGB
-        predictions so out-of-range pixels still receive gradients. The content
-        network and discriminator consume clipped images.
+        SRResNet uses MSE on raw predictions. SRGAN feeds clipped predictions
+        to VGG19 and the discriminator and has no pixel reconstruction term.
 
         Args:
             lr (torch.Tensor): Low-resolution RGB inputs in NCHW layout on the training device.
@@ -198,18 +197,18 @@ class Trainer:
         losses: dict[str, torch.Tensor] = {}
         with torch.autocast(self.device.type, enabled=self.cuda):
             sr = self.g_forward(lr)
-            if weights.pixel:
+            if discriminator is None:
                 losses["pixel"] = weights.pixel * F.mse_loss(sr, gt)
-            if self.content is not None or discriminator is not None:
+                losses["generator"] = losses["pixel"]
+            else:
+                assert self.content is not None
                 sr = sr.clamp(0, 1)
-            if self.content is not None:
                 losses["content"] = weights.content * self.content(sr, gt)
-            if discriminator is not None:
                 # Freeze both parameters and BatchNorm statistics for the generator update.
                 discriminator.eval().requires_grad_(False)
                 logits = discriminator(sr)
                 losses["adversarial"] = weights.adversarial * F.binary_cross_entropy_with_logits(logits, torch.ones_like(logits))
-            losses["generator"] = next(iter(losses.values())) if len(losses) == 1 else torch.stack(list(losses.values())).sum()
+                losses["generator"] = losses["content"] + losses["adversarial"]
         self._step_optimizer(losses["generator"], self.g_optimizer)
 
         if discriminator is not None:
@@ -278,7 +277,7 @@ class Trainer:
                     gt = batch["gt"].to(self.device, non_blocking=True).float().div_(255)
                     lr = downsample_image(gt, self.config.model.scale)
                     losses = self.train_batch(lr, gt)
-                    if index % cfg.log_interval == 0:
+                    if self.progress.step == 1 or self.progress.step % cfg.log_interval == 0:
                         values = torch.stack(list(losses.values()))
                         if self.world_size > 1:
                             dist.all_reduce(values)
@@ -287,7 +286,7 @@ class Trainer:
                             scalars = dict(zip(losses, values.tolist(), strict=True))
                             for name, value in scalars.items():
                                 writer.add_scalar(f"train/{name}", value, self.progress.step)
-                            print(f"Epoch {epoch + 1} batch {index + 1}/{len(training)} loss {scalars['generator']:.6f}")
+                            print(f"Epoch {epoch + 1}/{cfg.epochs} batch {index + 1}/{len(training)} loss {scalars['generator']:.6f}")
                 if self.g_optimizer not in self.stepped:
                     raise RuntimeError("No generator updates completed in this epoch")
                 for scheduler in self.schedulers:
@@ -327,11 +326,12 @@ def train(
     device: str = "auto",
     output: str | Path = TRAIN_DIR,
     resume: str | Path | None = None,
+    initial_weights: str | Path | None = None,
     features: nn.Module | None = None,
 ) -> Path:
     """Start a new experiment or resume from an epoch boundary.
 
-    Validation uses the fixed holdout from the training source. The reporting
+    Checkpoint selection uses the fixed holdout from the training source. The reporting
     benchmarks are loaded separately by the evaluation command.
 
     Args:
@@ -340,6 +340,7 @@ def train(
         output (str | Path, optional): Parent directory for new experiments.
         resume (str | Path | None, optional): Full training checkpoint. A resumed run
             continues in the checkpoint directory and ignores the output argument.
+        initial_weights (str | Path | None, optional): Override the initial generator for a fresh run.
         features (nn.Module | None, optional): Frozen feature extractor to use in
             place of the default VGG19 content network.
 
@@ -352,6 +353,12 @@ def train(
         RuntimeError: If an epoch finishes without a generator update.
     """
     cfg = load_config(config)
+    if initial_weights is not None:
+        if resume:
+            raise ValueError("Choose either resume or initial_weights")
+        cfg = replace(cfg, model=replace(cfg.model, initial_weights=str(initial_weights)))
+    if cfg.model.stage == "srgan" and not (resume or cfg.model.initial_weights):
+        raise ValueError("Initialize SRGAN with a trained SRResNet generator using --initial-weights or model.initial_weights")
     with use_training_device(device) as target:
         world_size = dist.get_world_size() if dist.is_initialized() else 1
         rank = dist.get_rank() if world_size > 1 else 0

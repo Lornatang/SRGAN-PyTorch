@@ -1,7 +1,8 @@
 # SRGAN
 
 Train SRResNet, fine-tune SRGAN and upscale RGB images at 2×, 4× or 8× in PyTorch.
-The models implement [Photo-Realistic Single Image Super-Resolution Using a Generative Adversarial Network][paper].
+The 4× models follow the SRResNet-MSE and SRGAN-VGG54 objectives from [Ledig et al.][paper].
+The recipes use RGB images in [0, 1], a smaller ImageNet snapshot and epoch-based training. The 2× and 8× models extend the same approach.
 
 [Pretrained models][release] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
 
@@ -60,13 +61,14 @@ image extraction step. Use a [local Parquet snapshot](docs/experiments.md#inputs
 
 | Source | Split | Use |
 | --- | --- | --- |
-| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,791 training images and 100 fixed validation images |
+| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,791 training originals and 100 fixed validation images |
 | [ChangyuLiu/Set5](https://huggingface.co/datasets/ChangyuLiu/Set5) | `test` | 5 stored bicubic pairs per scale |
 | [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
+| [ChangyuLiu/BSDS100](https://huggingface.co/datasets/ChangyuLiu/BSDS100) | `test` | 100 stored bicubic pairs per scale |
 
 Training loads only the ImageNet snapshot. Evaluation loads only the selected benchmarks.
-The reader resolves numbered shards inside each snapshot's `data/` directory. For example, both benchmark
-repositories contain `data/test-00000-of-00001.parquet`. Use the repository ID or the local snapshot root as `dataset`.
+The reader resolves numbered shards inside each snapshot's `data/` directory. The benchmark
+repositories each contain `data/test-00000-of-00001.parquet`. Use the repository ID or the local snapshot root as `dataset`.
 
 ## Evaluate
 
@@ -82,7 +84,8 @@ Install `.[train]` and pass `--lpips` to also measure full-image RGB LPIPS using
 
 ### Set5 and Set14 results
 
-These are the previously published [v1.0.0 generator][release] scores using full-image FP32 inference without self-ensemble.
+The table reports [v1.0.0 generator][release] scores using full-image FP32 inference without self-ensemble.
+It predates the current training recipes. New training runs and BSDS100 require separate measurements.
 Scores are per-image averages on the BT.601 Y channel over 5 images for Set5 and 14 for Set14.
 Each edge is cropped by the scale factor in output pixels.
 
@@ -99,9 +102,14 @@ See the [evaluation protocol](docs/experiments.md#evaluation-protocol) for revis
 
 ## Train
 
-The recipes sample random 96 × 96 patches and generate LR inputs by antialiased bicubic downsampling.
-The same 100 ImageNet filenames are held out across stages and scales. The default SRResNet recipe
-selects the highest validation PSNR. The SRGAN recipe selects the lowest validation LPIPS.
+Each batch contains 16 random 96 × 96 RGB crops. The training device generates LR inputs with antialiased bicubic filtering.
+The recipes use Adam and fixed epochs. Each phase rounds the [paper's training budget](https://arxiv.org/pdf/1609.04802#page=6)
+up to full epochs at 299 batches per epoch on the pinned ImageNet split. See the [schedule calculation](docs/experiments.md#two-stage-training).
+
+| Stage | Epochs | Learning rate | Generator objective |
+| --- | ---: | --- | --- |
+| SRResNet | 3,345 | 1e-4 | Pixel MSE |
+| SRGAN | 670 | 1e-4 for epochs 1–335, 1e-5 for epochs 336–670 | Scaled VGG19 relu5_4 feature MSE + 0.001 × adversarial loss |
 
 ```shell
 python -m pip install -e ".[train]"
@@ -118,17 +126,25 @@ For two GPUs, launch one process per GPU. The default global batch of 16 gives e
 torchrun --standalone --nproc-per-node=2 --module srgan train --config configs/srresnet-x4.yaml --device cuda
 ```
 
-For SRGAN, set `model.initial_weights` to your own SRResNet generator or download the default initialization.
+To fine-tune the SRResNet generator with the highest validation PSNR, replace `RUN` with the SRResNet run timestamp.
+
+```shell
+srgan train --config configs/srgan-x4.yaml --initial-weights results/train/srresnet-x4/RUN/best.pt
+```
+
+You can also initialize from the published SRResNet generator. The recipe points to the path populated by the downloader.
 
 ```shell
 srgan download srresnet-x4
 srgan train --config configs/srgan-x4.yaml
 ```
 
-The first default SRGAN run also needs the VGG19 and SqueezeNet weights.
-Use `best.pt` for the selected generator and [resume from `last.pt`](docs/experiments.md#resume).
-Remove `train.amp` and `train.compile` from older recipes. Start a new run from standalone v1 weights
-if the old checkpoint predates per-rank state tracking.
+Training validates the EMA generator (decay 0.999) on the same 100 ImageNet originals after each epoch.
+SRResNet selects the highest PSNR. SRGAN uses frozen TorchVision VGG19 for training and SqueezeNet LPIPS
+for selection, keeping the lowest distance. Set5, Set14 and BSDS100 stay separate from selection.
+
+Use `best.pt` for the selected generator, `generator.pt` for the final EMA generator and
+[`last.pt` for resuming training](docs/experiments.md#resume).
 
 ## Python API
 
@@ -191,7 +207,7 @@ if __name__ == "__main__":
     run_dir = train(config, device="auto", output="results/train")
 ```
 
-Pass `resume="results/train/<model>/<timestamp>/last.pt"` to continue an existing run.
+Pass `initial_weights` to override the starting generator, or `resume="results/train/<model>/<timestamp>/last.pt"` to continue an existing run.
 See the [experiment guide](docs/experiments.md) for run artifacts, resume rules, and TensorBoard.
 
 ## Citation

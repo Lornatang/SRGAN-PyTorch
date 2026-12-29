@@ -29,7 +29,7 @@ from torch.utils.data import DataLoader, Dataset, DistributedSampler
 from srgan.config import Config, DatasetSource
 from srgan.utils.image import bgr_to_tensor, crop_patch, downsample_image
 
-BENCHMARK_SIZES = {"set5": 5, "set14": 14}
+BENCHMARK_SIZES = {"set5": 5, "set14": 14, "bsds100": 100}
 
 
 class _ParquetDataset(Dataset):
@@ -131,7 +131,7 @@ class TrainingDataset(_ParquetDataset):
         """Partition the snapshot by filename digest independently of scale and seed.
 
         Args:
-            config (Config): Training source, partition, patch size and augmentation seed.
+            config (Config): Training source, partition, patch size and crop seed.
 
         Raises:
             ValueError: If filenames repeat or the holdout leaves less than a full batch.
@@ -179,7 +179,7 @@ class BenchmarkDataset(_ParquetDataset):
             scale (int): Upscaling factor to select from the stored pairs.
 
         Raises:
-            ValueError: If the selection is empty, the Set5 or Set14 count is incorrect,
+            ValueError: If the selection is empty, a named benchmark has the wrong count,
                 a filename repeats or the degradation differs from bicubic.
         """
         super().__init__(source)

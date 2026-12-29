@@ -38,32 +38,32 @@ from srgan.utils.image import bgr_to_tensor, tensor_to_bgr
 CPU = torch.device("cpu")
 
 
-def make_srgan_config(sample_config, **weights):
-    """Switch a recipe to SRGAN training with the requested loss weights.
+def make_srgan_config(sample_config):
+    """Initialize an adversarial recipe from a synthetic SRResNet export.
 
     Args:
-        sample_config (Config): Base recipe with a small generator and synthetic data.
-        **weights: Coefficients passed to the loss configuration.
+        sample_config (Config): Small generator and synthetic training snapshot.
 
     Returns:
-        Config: A copy of the recipe with the SRGAN stage and new loss weights.
+        Config: Same-scale generator and the SRGAN-VGG54 objective.
     """
-    return replace(sample_config, model=replace(sample_config.model, stage="srgan"), loss=LossConfig(**weights))
+    path = Path(sample_config.data.train.dataset, "generator.pt")
+    model = sample_config.model
+    save_weights(path, Generator(model.scale, model.channels, model.blocks))
+    return replace(sample_config, model=replace(model, stage="srgan", initial_weights=str(path)), loss=LossConfig(0, 1, 0.001))
 
 
-def test_trainer_skips_disabled_networks(sample_config, monkeypatch):
-    """Verify that zero-weight objectives do not construct their networks.
+def test_srresnet_uses_pixel_loss_only(sample_config, monkeypatch):
+    """Avoid constructing VGG and the discriminator during pretraining.
 
     Args:
-        sample_config (Config): Base recipe with a small generator and synthetic data.
-        monkeypatch (pytest.MonkeyPatch): Replaces disabled network constructors with a failure.
+        sample_config (Config): Synthetic pretraining recipe.
+        monkeypatch (pytest.MonkeyPatch): Rejects accidental auxiliary network construction.
     """
-    fail = Mock(side_effect=AssertionError("Disabled network was loaded"))
+    fail = Mock(side_effect=AssertionError("Unexpected auxiliary network"))
     monkeypatch.setattr("srgan.engine.trainer.ContentLoss", fail)
     monkeypatch.setattr("srgan.engine.trainer.Discriminator", fail)
-    trainer = Trainer(make_srgan_config(sample_config), CPU)
-    assert trainer.content is trainer.discriminator is None
-    assert not any("discriminator" in name for name in trainer.components)
+    trainer = Trainer(sample_config, CPU)
     losses = trainer.train_batch(torch.rand(1, 3, 48, 48), torch.rand(1, 3, 96, 96))
     assert set(losses) == {"pixel", "generator"}
     torch.testing.assert_close(losses["generator"], losses["pixel"])
@@ -71,20 +71,34 @@ def test_trainer_skips_disabled_networks(sample_config, monkeypatch):
 
 
 def test_generator_update_preserves_discriminator_statistics(sample_config):
-    """Check that only discriminator updates advance its batch normalization counters.
+    """Check the VGG54 objective and discriminator statistics during alternating updates.
 
     Args:
-        sample_config (Config): Base recipe with a small generator and synthetic data.
+        sample_config (Config): Synthetic recipe with a small generator.
     """
-    trainer = Trainer(make_srgan_config(sample_config, pixel=0, adversarial=1), CPU)
-    before = [p.detach().clone() for p in trainer.generator.parameters()]
+    cfg = make_srgan_config(sample_config)
+    trainer = Trainer(cfg, CPU, features=nn.AvgPool2d(2))
+    expected = load_weights(Path(cfg.model.initial_weights))
+    torch.testing.assert_close(trainer.generator.state_dict(), expected.state_dict())
     losses = trainer.train_batch(torch.rand(2, 3, 48, 48), torch.rand(2, 3, 96, 96))
-    assert set(losses) == {"adversarial", "generator", "discriminator"}
-    torch.testing.assert_close(losses["generator"], losses["adversarial"])
+    assert set(losses) == {"content", "adversarial", "generator", "discriminator"}
+    torch.testing.assert_close(losses["generator"], losses["content"] + losses["adversarial"])
     counts = [layer.num_batches_tracked.item() for layer in trainer.discriminator.modules() if isinstance(layer, nn.BatchNorm2d)]
     assert set(counts) == {2}
-    assert any(not torch.equal(old, new) for old, new in zip(before, trainer.generator.parameters(), strict=True))
     assert trainer.progress.generator_updates == trainer.progress.discriminator_updates == 1
+
+
+def test_training_requires_initial_generator_for_fresh_srgan(sample_config):
+    """Fail before downloading weights or training data if the initialization is missing.
+
+    Args:
+        sample_config (Config): Base recipe for the two stages.
+    """
+    cfg = replace(sample_config, model=replace(sample_config.model, stage="srgan"), loss=LossConfig(0, 1, 0.001))
+    with pytest.raises(ValueError, match="SRResNet"):
+        train(cfg, device="cpu")
+    with pytest.raises(ValueError, match="either"):
+        train(cfg, device="cpu", resume="last.pt", initial_weights="generator.pt")
 
 
 def test_trainer_counts_only_successful_updates(sample_config, monkeypatch):
@@ -128,14 +142,16 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     """
     from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-    cfg = make_srgan_config(sample_config, content=1, adversarial=0.001) if stage == "srgan" else sample_config
+    cfg = make_srgan_config(sample_config) if stage == "srgan" else sample_config
     features = nn.AvgPool2d(2)
-    run = train(cfg, device="cpu", output=tmp_path, features=features)
+    fresh = replace(cfg, model=replace(cfg.model, initial_weights=None))
+    run = train(fresh, device="cpu", output=tmp_path, features=features, initial_weights=cfg.model.initial_weights)
     first = torch.load(Path(run, "last.pt"), weights_only=True)
     assert first["format"] == "srgan.training.v3"
     assert first["settings"]["device_type"] == "cpu" and len(first["rank_rng"]) == 1
     assert first["progress"]["epoch"] == first["states"]["ema"]["n_averaged"] == 1
     assert first["states"]["generator_scheduler"]["last_epoch"] == 1
+    assert first["states"]["generator_optimizer"]["param_groups"][0]["lr"] == pytest.approx(1e-5)
     assert Path(run, "discriminator.pt").exists() == (stage == "srgan")
     assert Path(run, "environment.json").is_file() and load_config(Path(run, "config.yaml")) == cfg
     assert len(json.loads(Path(run, "data.json").read_text())["holdout"]) == 1
@@ -147,7 +163,7 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
         assert float(row[f"holdout/{key}"]) == float(row[key]) == first["progress"][key]
         assert events.Scalars(f"validation/{key}")[0].value == pytest.approx(float(row[key]))
     assert "A/psnr" not in row and "B/psnr" not in row
-    extended = replace(cfg, train=replace(cfg.train, epochs=2))
+    extended = replace(fresh, train=replace(cfg.train, epochs=2))
     resumed = train(extended, resume=Path(run, "last.pt"), device="cpu", features=features)
     last = torch.load(Path(resumed, "last.pt"), weights_only=True)
     assert last["progress"]["epoch"] == last["progress"]["step"] == 2
@@ -155,6 +171,7 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     if stage == "srgan":
         assert last["states"]["discriminator_scheduler"]["last_epoch"] == 2
         assert last["states"]["discriminator_optimizer"]["state"]
+        assert last["states"]["discriminator_optimizer"]["param_groups"][0]["lr"] == pytest.approx(1e-5)
     assert last["progress"]["best_psnr"] == max(first["progress"]["psnr"], last["progress"]["psnr"])
     assert len(Path(run, "metrics.csv").read_text().splitlines()) == 3
     assert any(not torch.equal(value, first["states"]["generator"][name]) for name, value in last["states"]["generator"].items() if "weight" in name)
@@ -167,7 +184,7 @@ def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
         sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for run outputs and checkpoints.
     """
-    cfg = make_srgan_config(sample_config, content=1)
+    cfg = make_srgan_config(sample_config)
     trainer = Trainer(cfg, CPU, features=nn.AvgPool2d(2), metadata={"sha256": "abc"})
     with ThreadPoolExecutor(max_workers=1) as executor:
         trainer._save_epoch(tmp_path, {"psnr": 25, "ssim": 0.8}, executor).result()
@@ -243,17 +260,23 @@ def test_distributed_training_restores_both_ranks(sample_config, tmp_path):
         sample_config (Config): Two training samples and one validation sample.
         tmp_path (Path): Directory for the recipe and shared run.
     """
-    cfg = make_srgan_config(sample_config, adversarial=0.001)
+    cfg = make_srgan_config(sample_config)
     path = Path(tmp_path, "recipe.yaml")
     path.write_text(yaml.safe_dump(asdict(cfg)))
-    launch = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2", "--module", "srgan"]
-    command = [*launch, "train", "--config", str(path), "--device", "cpu"]
+    launch = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2", "--no-python"]
+    script = (
+        "import sys\n"
+        "from torch import nn\n"
+        "from srgan import train\n"
+        "train(sys.argv[1], device='cpu', features=nn.AvgPool2d(2), resume=sys.argv[2] if len(sys.argv) > 2 else None)"
+    )
+    command = [*launch, sys.executable, "-c", script, str(path)]
     env = {**os.environ, "OMP_NUM_THREADS": "1", "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
     check_output(command, cwd=tmp_path, env=env, timeout=180)
     (run,) = Path(tmp_path, "results", "train", cfg.name).iterdir()
     checkpoint = Path(run, "last.pt")
     path.write_text(yaml.safe_dump(asdict(replace(cfg, train=replace(cfg.train, epochs=2)))))
-    check_output([*command, "--resume", str(checkpoint)], cwd=tmp_path, env=env, timeout=180)
+    check_output([*command, str(checkpoint)], cwd=tmp_path, env=env, timeout=180)
     last = torch.load(checkpoint, weights_only=True)
     assert last["settings"]["world_size"] == len(last["rank_rng"]) == 2
     assert last["progress"]["generator_updates"] == last["progress"]["discriminator_updates"] == 2

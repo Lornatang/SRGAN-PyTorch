@@ -101,8 +101,8 @@ class Generator(nn.Module):
 class Discriminator(nn.Module):
     """Score image patches with a convolutional discriminator.
 
-    Adaptive pooling preserves the 6 by 6 classifier input of the published
-    model when the training patch size changes.
+    A 96 by 96 crop reaches the classifier at 6 by 6 without pooling.
+    Adaptive pooling maps other feature sizes to the same classifier.
 
     Attributes:
         architecture (dict[str, int]): Initial channel count saved with the weights.
@@ -140,9 +140,12 @@ class Discriminator(nn.Module):
         Returns:
             torch.Tensor: One logit per patch, with the first batch preceding the second.
         """
-        features = self.pool(self.features(x)).flatten(1)
-        if fake is not None:
-            # Keep batch statistics separate while sharing the classifier and DDP forward.
-            generated = self.pool(self.features(fake)).flatten(1)
-            features = torch.cat((features, generated))
-        return self.classifier(features)
+        # Keep BatchNorm statistics separate while sharing the classifier and DDP forward.
+        batches = (x,) if fake is None else (x, fake)
+        inputs = []
+        for batch in batches:
+            features = self.features(batch)
+            if features.shape[-2:] != (6, 6):
+                features = self.pool(features)
+            inputs.append(features.flatten(1))
+        return self.classifier(inputs[0] if fake is None else torch.cat(inputs))

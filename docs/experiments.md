@@ -14,10 +14,12 @@ the embedded bytes for each requested sample.
 | [ImageNet][imagenet] | `validation` | `2eeae33e131bf1db85641c447f20e2a5575480d1` | `filename`, `image` |
 | [Set5][set5] | `test` | `dc763738f41206a7f195831e50f0cf16a4abd051` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 | [Set14][set14] | `test` | `8dda982e72f45629547286319c2d10c7fd393d53` | `filename`, `scale`, `degradation`, `lr`, `gt` |
+| [BSDS100][bsds100] | `test` | `5f2d3035fdba55234ff0ea7ed6c3cb681dc85899` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 
 [imagenet]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/tree/2eeae33e131bf1db85641c447f20e2a5575480d1
 [set5]: https://huggingface.co/datasets/ChangyuLiu/Set5/tree/dc763738f41206a7f195831e50f0cf16a4abd051
 [set14]: https://huggingface.co/datasets/ChangyuLiu/Set14/tree/8dda982e72f45629547286319c2d10c7fd393d53
+[bsds100]: https://huggingface.co/datasets/ChangyuLiu/BSDS100/tree/5f2d3035fdba55234ff0ea7ed6c3cb681dc85899
 
 The reader expects image structs containing encoded `bytes` and plain filenames without directory components.
 Point `dataset` at the repository or the local snapshot root. The reader looks in its `data/` subdirectory.
@@ -29,6 +31,7 @@ ImageNet/data/validation-00001-of-00003.parquet
 ImageNet/data/validation-00002-of-00003.parquet
 Set5/data/test-00000-of-00001.parquet
 Set14/data/test-00000-of-00001.parquet
+BSDS100/data/test-00000-of-00001.parquet
 ```
 
 The filename contains the split, a zero-based five-digit index and the total shard count. Even a single
@@ -36,7 +39,7 @@ shard needs its index and count. Root-level files and unnumbered names such as `
 unsupported. An incomplete sequence or a mismatched count fails before training starts.
 
 The reader validates the required columns, unique filenames within each scale and the LR/GT dimensions.
-Set5 and Set14 require 5 and 14 bicubic pairs respectively at the requested scale. The stored 3× pairs are
+Set5, Set14 and BSDS100 require 5, 14 and 100 bicubic pairs respectively at the requested scale. The stored 3× pairs are
 available for data inspection. Models support 2×, 4× and 8×.
 
 ### Local snapshots
@@ -64,6 +67,8 @@ evaluation:
       split: test
     - dataset: /data/Set14
       split: test
+    - dataset: /data/BSDS100
+      split: test
 ```
 
 Run `srgan train` or `srgan evaluate` directly. Each command resolves its own snapshots and checks
@@ -80,11 +85,11 @@ and stages. The pinned snapshot has 4,891 originals, leaving 4,791 for training 
 The split separates filenames within this run. It gives no guarantee about the training history of
 externally supplied weights.
 
-For each training image, the reader uses the seed, epoch and filename to choose a square crop, a rotation
-in 90° steps and a possible horizontal flip. It extends short axes by repeating edge pixels. Workers send
-only uint8 RGB targets. The training device normalizes each batch and generates LR inputs with antialiased
-bicubic filtering in FP32. A 96 × 96 target gives a 48 × 48, 24 × 24 or 12 × 12 input. Incomplete training
-batches are dropped.
+Each training crop is determined by the seed, epoch and filename. Crops preserve the original orientation.
+Short axes are extended by repeating edge pixels. OpenCV decodes BGR and the loader converts it to RGB
+before batching. Workers send uint8 targets. The training device normalizes both resolutions to [0, 1]
+and generates the low-resolution input with antialiased bicubic filtering in FP32. A 96 × 96 target gives a
+48 × 48, 24 × 24 or 12 × 12 input.
 
 For validation, each held-out original yields one centered square with no random augmentation. Its side
 is the shorter axis rounded down to a multiple of eight and limited to 64–256 pixels, with edge extension
@@ -99,21 +104,45 @@ Standalone benchmarks read the supplied full LR and GT images at the requested s
 | `data` | Set the source, holdout, batches, workers, prefetch and patch size. The patch size must be divisible by the scale. |
 | `train` | Set epochs, seed, logging interval, EMA decay and buffer policy. |
 | `optimizer` | Adam uses `lr` and `eps` (1e-8 at 4×, 1e-4 at 2× and 8×). Each milestone multiplies the learning rate by `gamma`. |
-| `loss` | SRResNet uses a positive pixel weight alone. SRGAN requires at least one positive weight. |
-| `evaluation` | `selection_metric` selects `best.pt`, `benchmarks` lists standalone datasets and `y_only` sets the PSNR and SSIM color space. |
+| `loss` | SRResNet uses pixel MSE. SRGAN uses VGG content and adversarial losses with the pixel term disabled. |
+| `evaluation` | `selection_metric` selects `best.pt`, `benchmarks` lists independent datasets and `y_only` sets the PSNR and SSIM color space. |
 
-Reserve at least one validation image and leave at least one full training batch after the holdout.
-The SRGAN recipes weight pixel MSE and VGG feature MSE at 1 each and the adversarial objective at 0.001.
+### Two-stage training
 
-The generator returns raw RGB predictions. Pixel MSE uses them directly so gradients reach out-of-range
-pixels. The VGG19 and discriminator inputs are clipped to [0, 1]. VGG19 features end at conv5_4 before
-ReLU. A zero content or adversarial weight skips construction of the corresponding network. The
-discriminator keeps its BatchNorm statistics fixed during the generator update. Adaptive pooling preserves
-the 6 × 6 classifier input used by the published 96 × 96 model.
+The 4× recipes follow [Ledig et al., Sections 2.2 and 3.2–3.4](https://arxiv.org/pdf/1609.04802#page=6).
+The project also provides 2× and 8×, uses the pinned ImageNet subset and keeps RGB targets in [0, 1].
+Each recipe specifies fixed epoch counts and uses the global batch size across ranks.
+
+With 4,791 training images and a batch size of 16, each epoch has 299 full batches.
+The sampler shuffles the data and drops the last seven images of each permutation.
+For the default recipes, each phase rounds its target batch count up to whole epochs.
+
+| Phase | Target updates | Epochs | Scheduled batches | Adam learning rate |
+| --- | ---: | ---: | ---: | ---: |
+| SRResNet | 1,000,000 | 1–3,345 | 1,000,155 | 1e-4 |
+| SRGAN before decay | 100,000 | 1–335 | 100,165 | 1e-4 |
+| SRGAN after decay | 100,000 | 336–670 | 100,165 | 1e-5 |
+
+If the dataset size, holdout or global batch size changes, recompute the budgets with
+`ceil(target_updates / floor((rows - holdout) / batch_size))` per phase. Set `train.epochs` to the sum
+of the phase lengths and `optimizer.milestones` to the completed epochs before each decay.
+AMP may skip optimizer steps. Check the accepted update counts in `metrics.csv`.
+
+Pretrain SRResNet using pixel MSE on unclipped predictions. For a two-stage run, pass the matching
+`best.pt` (highest PSNR) or `generator.pt` (final epoch) to `--initial-weights` or set `model.initial_weights`.
+The supplied YAML points to the published SRResNet weights. The two SRGAN optimizers share the same schedule.
+
+For each adversarial batch the trainer requests one generator and one discriminator update. Generated
+RGB samples are clipped to [0, 1] before VGG19 and the discriminator. The frozen TorchVision VGG19
+uses ImageNet RGB mean and standard deviation and includes the ReLU following conv5_4.
+The feature term is `MSE(relu5_4(SR), relu5_4(GT)) / 12.75²`. This applies the feature scale from
+Section 3.2 to both maps. The generator adds `0.001 × BCEWithLogits(D(SR), 1)` to that term.
+The discriminator's parameters and BatchNorm buffers are frozen while training the generator.
+The classifier receives the 6 × 6 feature map directly for 96 × 96 crops.
 
 ### Training performance
 
-The training loop selects optimizations automatically. Remove the old `train.amp` and `train.compile` fields.
+The training loop selects optimizations automatically.
 Tune throughput and memory use with the numeric settings below.
 
 | Field | Default | Meaning |
@@ -126,7 +155,7 @@ Tune throughput and memory use with the numeric settings below.
 
 CUDA training uses pinned host batches, channels-last convolutions, mixed precision with gradient scaling
 and fused Adam. cuDNN tunes the fixed training shapes. On CUDA devices with compute capability 7.0 or
-higher and Triton installed, PyTorch compiles the generator, discriminator loss and content loss as needed.
+higher and Triton installed, PyTorch compiles the generator, discriminator and content loss as needed.
 The first steps can take longer to compile. CPU training uses eager FP32. Validation and benchmark scoring
 use the unwrapped generator in FP32.
 
@@ -207,7 +236,10 @@ enough memory for full-image inference. The prediction command has a separate ti
 2. Remove 2, 4 or 8 pixels from each edge of both output and target, according to scale. Convert both images to BT.601 luminance.
 3. Compute PSNR on normalized floating-point Y values with an MSE offset of 1e-8. For SSIM, round Y to 8-bit intensities
    and use a valid 11 × 11 Gaussian window with sigma 1.5. Compute the local moments in float64 to preserve precision on flat patches.
-4. Average each metric over the 5 or 14 images separately. Round only the final means to two decimals for PSNR and four for SSIM.
+4. Average each metric over the 5, 14 or 100 images in each benchmark separately. Round only the final means to two decimals for PSNR and four for SSIM.
+
+These are PyTorch metrics. The paper used Daala and a human opinion study. The project does not
+claim numerically identical Daala results or report human ratings for these recipes.
 
 Optional `--lpips` uses LPIPS v0.1 with the SqueezeNet backbone on the full RGB images scaled to
 [-1, 1]. It uses neither the luminance transform nor the border crop. Saved images use rounded
@@ -227,4 +259,4 @@ for scale in (2, 4, 8):
 ```
 
 The Python return value and CLI JSON contain `datasets` for the individual results and `mean` for the equal-weight averages.
-With `--output results/evaluation/srgan-x4`, predictions go into separate `Set5/` and `Set14/` directories under that path.
+With `--output results/evaluation/srgan-x4`, predictions go into separate `Set5/`, `Set14/` and `BSDS100/` directories under that path.

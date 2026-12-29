@@ -42,7 +42,9 @@ def main(argv: list[str] | None = None) -> None:
         command.add_argument("--device", default="auto", help="auto, cpu or a CUDA device such as cuda:0")
     for command in (training, evaluation):
         command.add_argument("--config", type=Path, required=True, help="YAML recipe")
-    training.add_argument("--resume", type=Path, help="Continue a run from last.pt")
+    start = training.add_mutually_exclusive_group()
+    start.add_argument("--resume", type=Path, help="Continue a run from last.pt")
+    start.add_argument("--initial-weights", type=Path, help="Start SRGAN from an SRResNet generator.pt")
     evaluation.add_argument("--weights", type=Path, help="Override the recipe's published generator")
     evaluation.add_argument("--datasets", nargs="+", help="Configured benchmark names, Hub IDs or local Parquet snapshots")
     evaluation.add_argument("--lpips", action="store_true", help="Include full RGB LPIPS (requires train extra)")
@@ -60,7 +62,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.task == "train":
         from .engine.trainer import train
 
-        run = train(args.config, device=args.device, resume=args.resume)
+        run = train(args.config, device=args.device, resume=args.resume, initial_weights=args.initial_weights)
         if int(os.environ.get("RANK", "0")) == 0:
             print(run)
     elif args.task == "evaluate":

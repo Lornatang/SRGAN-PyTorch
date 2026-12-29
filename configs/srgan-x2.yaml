@@ -18,7 +18,7 @@ data:
   validation_batch_size: 8
 
 train:
-  epochs: 18
+  epochs: 670
   seed: 0
   ema_decay: 0.999
   ema_buffers: false
@@ -27,12 +27,11 @@ train:
 optimizer:
   lr: 0.0001
   eps: 0.0001
-  milestones:
-  - 9
-  gamma: 0.5
+  milestones: [335]
+  gamma: 0.1
 
 loss:
-  pixel: 1.0
+  pixel: 0.0
   content: 1.0
   adversarial: 0.001
 
@@ -46,3 +45,6 @@ evaluation:
   - dataset: ChangyuLiu/Set14
     split: test
     revision: 8dda982e72f45629547286319c2d10c7fd393d53
+  - dataset: ChangyuLiu/BSDS100
+    split: test
+    revision: 5f2d3035fdba55234ff0ea7ed6c3cb681dc85899

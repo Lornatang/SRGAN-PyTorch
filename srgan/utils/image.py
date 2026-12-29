@@ -84,7 +84,6 @@ def crop_patch(image: np.ndarray, size: int | None = None, *, rng: random.Random
 
     Returns:
         np.ndarray: Square BGR crop with replicated edge padding as needed.
-            Training crops also receive random quarter turns and horizontal flips.
     """
     height, width = image.shape[:2]
     side = size if size is not None else max(64, min(256, min(height, width) // 8 * 8))
@@ -97,8 +96,7 @@ def crop_patch(image: np.ndarray, size: int | None = None, *, rng: random.Random
         rng = random.Random()
     top = rng.randint(0, image.shape[0] - side)
     left = rng.randint(0, image.shape[1] - side)
-    patch = np.rot90(image[top : top + side, left : left + side], rng.randrange(4))
-    return np.fliplr(patch) if rng.random() < 0.5 else patch
+    return image[top : top + side, left : left + side]
 
 
 @lru_cache(maxsize=128)

@@ -32,7 +32,7 @@ Optional Git hooks are available through `pre-commit install`.
 | `srgan/engine/` | Training, evaluation, prediction, device selection and experiment records |
 | `srgan/utils/checkpoint.py` | Portable weights, training state and asynchronous checkpoint writes |
 | `srgan/utils/files.py` | Atomic file writes, release downloads and checksum verification |
-| `srgan/utils/image.py` | Image conversion, cropping, augmentation, bicubic downsampling and image writes |
+| `srgan/utils/image.py` | Image conversion, cropping, bicubic downsampling and image writes |
 
 Keep implementations in named modules. Import internal symbols directly from their defining modules.
 The root `srgan/__init__.py` exposes the public API lazily so downloading weights does not import PyTorch.

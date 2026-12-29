@@ -36,12 +36,12 @@ class ContentLoss(nn.Module):
         """Freeze the feature extractor.
 
         Args:
-            features (nn.Module | None, optional): Custom extractor. Defaults to VGG19 through conv5_4 before ReLU.
+            features (nn.Module | None, optional): Custom extractor. Defaults to VGG19 through relu5_4.
         """
         super().__init__()
         if features is None:
-            features = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:35]
-            self.identity = "vgg19.IMAGENET1K_V1.conv5_4"
+            features = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:36]
+            self.identity = "vgg19.IMAGENET1K_V1.relu5_4"
         else:
             digest = hashlib.sha256(repr(features).encode())
             for name, value in features.state_dict().items():
@@ -53,7 +53,7 @@ class ContentLoss(nn.Module):
         self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
 
     def forward(self, sr: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
-        """Compute the mean squared error between feature maps.
+        """Measure the squared distance after scaling both feature maps by 1/12.75.
 
         Args:
             sr (torch.Tensor): Generated RGB images in [0, 1].
@@ -62,6 +62,7 @@ class ContentLoss(nn.Module):
         Returns:
             torch.Tensor: Scalar feature loss.
         """
-        sr_features = self.features((sr - self.mean.to(sr)) / self.std.to(sr))
-        gt_features = self.features((gt - self.mean.to(gt)) / self.std.to(gt))
-        return F.mse_loss(sr_features, gt_features)
+        sr_features = self.features((sr - self.mean) / self.std)
+        gt_features = self.features((gt - self.mean) / self.std)
+        # Scaling the squared distance is equivalent to dividing both maps by 12.75 (Section 3.2).
+        return F.mse_loss(sr_features, gt_features) / (12.75**2)

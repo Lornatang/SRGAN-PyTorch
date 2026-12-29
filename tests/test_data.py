@@ -60,7 +60,7 @@ def test_dataset_rejects_incomplete_or_malformed_shards(tmp_path, file):
         BenchmarkDataset(DatasetSource(str(tmp_path)), 2)
 
 
-@pytest.mark.parametrize("name,count", [("Set5", 1), ("Set14", 13), ("Set5", 6)])
+@pytest.mark.parametrize("name,count", [("Set5", 1), ("Set14", 13), ("Set5", 6), ("BSDS100", 99)])
 def test_benchmark_dataset_requires_expected_pair_count(tmp_path, name, count):
     """Check the exact image count required by each named benchmark.
 
@@ -234,6 +234,12 @@ def test_training_data_batches_uint8_crops_before_downsampling(sample_config, sc
     lr = downsample_image(gt, scale)
     assert lr.shape == (2, 3, 96 // scale, 96 // scale)
     torch.testing.assert_close(lr, torch.stack([downsample_image(image, scale) for image in gt]))
+
+
+def test_training_crop_preserves_original_orientation():
+    """Use a full-size asymmetric crop to detect an unrequested flip or turn."""
+    image = np.arange(96 * 96 * 3, dtype=np.uint8).reshape(96, 96, 3)
+    np.testing.assert_array_equal(crop_patch(image, 96), image)
 
 
 def test_image_conversion_preserves_padded_pixels_and_rounds_rgb():

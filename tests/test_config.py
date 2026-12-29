@@ -39,18 +39,28 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     assert config.data.train.split == "validation"
     assert config.data.train.revision and config.data.holdout == 100
     assert config.data.prefetch_factor == 2 and config.data.validation_batch_size == 8
-    assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14"]
+    assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14", "BSDS100"]
     assert all(s.split == "test" and s.revision for s in config.evaluation.benchmarks)
     assert config.optimizer.eps == (1e-8 if scale == 4 else 1e-4)
-    assert config.loss.pixel == 1
+    assert config.model.channels == 64 and config.model.blocks == 16
+    assert config.data.patch_size == 96 and config.data.batch_size == 16
+    assert config.train.ema_decay == 0.999 and not config.train.ema_buffers
+    assert config.optimizer.lr == 1e-4
+    batches = (4891 - config.data.holdout) // config.data.batch_size
     if stage == "srgan":
-        assert config.loss == LossConfig(1, 1, 0.001)
+        assert config.loss == LossConfig(0, 1, 0.001)
         assert config.model.initial_weights == f"results/pretrained_models/srresnet-x{scale}.pt"
         assert config.evaluation.selection_metric == "lpips"
-        assert config.train.epochs == 18
+        assert config.train.epochs == 670 and config.optimizer.milestones == (335,)
+        assert config.optimizer.gamma == 0.1
+        first = config.optimizer.milestones[0]
+        for duration in (first, config.train.epochs - first):
+            assert (duration - 1) * batches < 100_000 <= duration * batches
     else:
         assert config.evaluation.selection_metric == "psnr"
-        assert config.train.epochs == 90
+        assert config.loss == LossConfig(1, 0, 0) and not config.optimizer.milestones
+        assert config.train.epochs == 3345
+        assert (config.train.epochs - 1) * batches < 1_000_000 <= config.train.epochs * batches
     saved = Path(tmp_path, "recipe.yaml")
     saved.write_text(yaml.safe_dump(asdict(config)))
     assert load_config(saved) == config
@@ -79,6 +89,7 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
         {"loss": LossConfig(pixel=0)},
         {"loss": LossConfig(pixel=float("nan"))},
         {"model": ModelConfig(stage="srgan"), "loss": LossConfig(pixel=0)},
+        {"model": ModelConfig(stage="srgan"), "loss": LossConfig(1, 1, 0.001)},
     ],
 )
 def test_config_rejects_invalid_values(options):

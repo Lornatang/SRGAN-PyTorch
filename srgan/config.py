@@ -58,6 +58,7 @@ IMAGENET = DatasetSource("ChangyuLiu/ImageNet", "validation", "2eeae33e131bf1db8
 BENCHMARKS = (
     DatasetSource("ChangyuLiu/Set5", "test", "dc763738f41206a7f195831e50f0cf16a4abd051"),
     DatasetSource("ChangyuLiu/Set14", "test", "8dda982e72f45629547286319c2d10c7fd393d53"),
+    DatasetSource("ChangyuLiu/BSDS100", "test", "5f2d3035fdba55234ff0ea7ed6c3cb681dc85899"),
 )
 
 
@@ -115,7 +116,7 @@ class TrainingConfig:
         log_interval (int): Number of batches between training loss reports.
     """
 
-    epochs: int = 90
+    epochs: int = 3345
     seed: int = 0
     ema_decay: float | None = 0.999
     ema_buffers: bool = False
@@ -136,7 +137,7 @@ class OptimizerConfig:
     lr: float = 1e-4
     eps: float = 1e-8
     milestones: tuple[int, ...] = ()
-    gamma: float = 0.5
+    gamma: float = 0.1
 
 
 @dataclass(frozen=True)
@@ -222,8 +223,8 @@ class Config:
                 raise ValueError(f"Invalid {name}")
         if m.stage == "srresnet" and (not loss.pixel or loss.content or loss.adversarial):
             raise ValueError("SRResNet requires only a positive pixel loss")
-        if not (loss.pixel or loss.content or loss.adversarial):
-            raise ValueError("SRGAN requires at least one active loss")
+        if m.stage == "srgan" and (loss.pixel or not loss.content or not loss.adversarial):
+            raise ValueError("SRGAN requires VGG and adversarial losses only")
         if t.ema_decay is not None and (type(t.ema_decay) not in (int, float) or not 0 <= t.ema_decay < 1):
             raise ValueError("ema_decay must be in [0, 1) or null")
         if any(type(step) is not int or step < 1 for step in opt.milestones):

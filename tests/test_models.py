@@ -59,15 +59,25 @@ def test_content_loss_backpropagates_only_to_generated_pixels():
     assert not features.weight.requires_grad and features.weight.grad is None
 
 
-def test_content_loss_slices_before_final_relu(monkeypatch):
-    """Use VGG19 features up to conv5_4 before ReLU.
+def test_content_loss_includes_final_relu(monkeypatch):
+    """Use VGG19 activations through relu5_4 before the last pooling layer.
 
     Args:
         monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch fixture.
     """
     features = nn.Sequential(*(nn.Identity() for _ in range(38)))
     monkeypatch.setattr("srgan.losses.content_loss.vgg19", Mock(return_value=SimpleNamespace(features=features)))
-    assert len(ContentLoss().features) == 35
+    assert len(ContentLoss().features) == 36
+
+
+def test_content_loss_normalizes_rgb_and_scales_feature_distance():
+    """Check RGB normalization and the squared VGG scaling with a known channel."""
+    feature = nn.Conv2d(3, 1, 1, bias=False)
+    with torch.no_grad():
+        feature.weight.copy_(torch.tensor([1.0, 0.0, 0.0]).view(1, 3, 1, 1))
+    loss = ContentLoss(feature)
+    red = torch.tensor([1.0, 0.0, 0.0]).view(1, 3, 1, 1)
+    assert loss(red, torch.zeros_like(red)).item() == pytest.approx((1 / (0.229 * 12.75)) ** 2)
 
 
 def test_generator_preserves_gradients_outside_rgb_range():
@@ -84,6 +94,10 @@ def test_generator_preserves_gradients_outside_rgb_range():
 def test_discriminator_accepts_non_default_patch():
     """Check larger patches and preserve the original classifier scores for 96-pixel crops."""
     net = Discriminator(4).eval()
-    assert net(torch.zeros(2, 3, 128, 128)).shape == (2, 1)
+    large = torch.zeros(2, 3, 128, 128)
     x = torch.rand(1, 3, 96, 96)
+    torch.testing.assert_close(net(x, large), torch.cat((net(x), net(large))))
+    pool_call = Mock(return_value=None)
+    net.pool.register_forward_hook(pool_call)
     torch.testing.assert_close(net(x), net.classifier(net.features(x).flatten(1)), rtol=0, atol=0)
+    pool_call.assert_not_called()
