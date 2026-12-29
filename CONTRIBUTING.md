@@ -13,7 +13,8 @@ python -m build
 ```
 
 The default suite uses synthetic Parquet snapshots, small networks and an injectable feature extractor.
-It runs without public weights, a GPU or a network connection.
+It uses no public weights or external services. On Linux with Gloo, it also launches a local two-process CPU run.
+The fused Adam overflow test runs only when CUDA is available.
 The opt-in `tests/test_release.py` suite needs the release weights and benchmark snapshots. Set
 `SRGAN_RELEASE_TESTS=1` only on a machine provisioned for full-image inference and run it serially.
 Optional Git hooks are available through `pre-commit install`.

@@ -13,6 +13,7 @@
 # ==============================================================================
 import csv
 import json
+import os
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -99,6 +100,22 @@ def test_only_count_successful_updates(recipe, monkeypatch):
     assert not trainer.stepped and trainer.ema.n_averaged == 0
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA fused Adam")
+def test_overflow_does_not_advance_fused_adam_or_ema(recipe):
+    """Check that a skipped fused step leaves both counters unchanged.
+
+    Args:
+        recipe (Config): Small generator with an active moving average.
+    """
+    trainer = Trainer(recipe, torch.device("cuda"))
+    parameter = next(trainer.generator.parameters())
+    for factor in (float("inf"), 1.0, float("inf")):
+        trainer.optimize(parameter.sum() * factor, trainer.g_optimizer)
+        trainer._finish_batch()
+    assert trainer.progress.step == 3
+    assert trainer.progress.generator_updates == trainer.ema.n_averaged.item() == 1
+
+
 @pytest.mark.parametrize("stage", ["srresnet", "srgan"])
 def test_training_and_resume(recipe, tmp_path, stage):
     """Check saved metrics and training state before and after resuming for one epoch.
@@ -114,12 +131,14 @@ def test_training_and_resume(recipe, tmp_path, stage):
     features = nn.AvgPool2d(2)
     run = train(cfg, device="cpu", output=tmp_path, features=features)
     first = torch.load(Path(run, "last.pt"), weights_only=True)
+    assert first["format"] == "srgan.training.v3"
+    assert first["settings"]["device_type"] == "cpu" and len(first["rank_rng"]) == 1
     assert first["progress"]["epoch"] == first["states"]["ema"]["n_averaged"] == 1
     assert first["states"]["generator_scheduler"]["last_epoch"] == 1
     assert Path(run, "discriminator.pt").exists() == (stage == "srgan")
     assert Path(run, "environment.json").is_file() and load_config(Path(run, "config.yaml")) == cfg
     assert len(json.loads(Path(run, "data.json").read_text())["holdout"]) == 1
-    assert Path(run, "best_psnr.pt").is_file() and Path(run, "best.pt").is_file()
+    assert Path(run, "best_psnr.pt").read_bytes() == Path(run, "best.pt").read_bytes()
     with Path(run, "metrics.csv").open() as handle:
         row = next(csv.DictReader(handle))
     events = EventAccumulator(str(Path(run, "tensorboard"))).Reload()
@@ -199,17 +218,45 @@ def test_resumed_training_matches_continuous_run(recipe, tmp_path, workers):
     Args:
         recipe (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Temporary directory for run outputs and checkpoints.
-        workers (int): Number of data loader workers used in both runs.
+        workers (int): Initial worker count, changed after resuming the second run.
     """
     recipe = replace(recipe, data=replace(recipe.data, workers=workers))
     two = replace(recipe, train=replace(recipe.train, epochs=2))
     continuous = train(two, output=tmp_path, device="cpu")
     split = train(recipe, output=tmp_path, device="cpu")
-    train(two, resume=Path(split, "last.pt"), device="cpu")
+    resumed = replace(two, data=replace(two.data, workers=1 - workers))
+    train(resumed, resume=Path(split, "last.pt"), device="cpu")
     expected = torch.load(Path(continuous, "last.pt"), weights_only=True)
     actual = torch.load(Path(split, "last.pt"), weights_only=True)
     torch.testing.assert_close(actual["states"], expected["states"], rtol=0, atol=0)
     assert actual["progress"] == expected["progress"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not torch.distributed.is_gloo_available(), reason="Requires Linux with Gloo")
+def test_distributed_training_and_resume(recipe, tmp_path):
+    """Exercise both DDP optimizers and an empty holdout shard with two CPU ranks.
+
+    Args:
+        recipe (Config): Two training samples and one validation sample.
+        tmp_path (Path): Directory for the recipe and shared run.
+    """
+    cfg = gan(recipe, adversarial=0.001)
+    path = Path(tmp_path, "recipe.yaml")
+    path.write_text(yaml.safe_dump(asdict(cfg)))
+    launch = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2", "--module", "srgan"]
+    command = [*launch, "train", "--config", str(path), "--device", "cpu"]
+    env = {**os.environ, "OMP_NUM_THREADS": "1", "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    check_output(command, cwd=tmp_path, env=env, timeout=180)
+    (run,) = Path(tmp_path, "results", "train", cfg.name).iterdir()
+    checkpoint = Path(run, "last.pt")
+    path.write_text(yaml.safe_dump(asdict(replace(cfg, train=replace(cfg.train, epochs=2)))))
+    check_output([*command, "--resume", str(checkpoint)], cwd=tmp_path, env=env, timeout=180)
+    last = torch.load(checkpoint, weights_only=True)
+    assert last["settings"]["world_size"] == len(last["rank_rng"]) == 2
+    assert last["progress"]["generator_updates"] == last["progress"]["discriminator_updates"] == 2
+    assert last["states"]["generator"].keys() == load_weights(Path(run, "generator.pt")).state_dict().keys()
+    with Path(run, "metrics.csv").open() as handle:
+        assert [float(row["holdout/num_images"]) for row in csv.DictReader(handle)] == [1, 1]
 
 
 @pytest.mark.parametrize("buffers", [False, True])
@@ -276,6 +323,7 @@ def test_tiling_fusion_and_rounding(tmp_path, scale):
     source = Path(tmp_path, "input.png")
     assert cv2.imwrite(str(source), image)
     predictor = Predictor(path, device="cpu")
+    assert predictor.dtype == torch.float32
     assert not any(isinstance(layer, nn.BatchNorm2d) for layer in predictor.model.modules())
     full = predictor(image)
     with torch.no_grad():

@@ -88,8 +88,10 @@ class DataConfig:
         train (Source): Snapshot containing embedded high-resolution images.
         holdout (int): Number of originals reserved for deterministic validation.
         patch_size (int): Side length of each training target in high-resolution pixels.
-        batch_size (int): Number of training patches per full batch.
-        workers (int): DataLoader worker count. Zero loads samples in the main process.
+        batch_size (int): Global training batch size shared across all ranks.
+        workers (int): Loader workers per rank. Zero loads samples in the main process.
+        prefetch_factor (int): Number of training batches queued per worker.
+        validation_batch_size (int): Maximum same-size holdout batch per rank.
     """
 
     train: Source = IMAGENET
@@ -97,17 +99,17 @@ class DataConfig:
     patch_size: int = 96
     batch_size: int = 16
     workers: int = 4
+    prefetch_factor: int = 2
+    validation_batch_size: int = 8
 
 
 @dataclass(frozen=True)
 class TrainConfig:
-    """Configure the training schedule, numerical precision and averaging.
+    """Configure the training schedule and averaging.
 
     Attributes:
         epochs (int): Target total number of epochs, including those already completed.
         seed (int): Seed for Python and PyTorch random number generators.
-        amp (bool): Enable mixed precision on CUDA.
-        compile (bool): Compile trainable networks with PyTorch.
         ema_decay (float | None): Exponential moving average decay. None disables averaging.
         ema_buffers (bool): Average model buffers with the parameters. False copies the live buffers.
         log_interval (int): Number of batches between training loss reports.
@@ -115,8 +117,6 @@ class TrainConfig:
 
     epochs: int = 90
     seed: int = 0
-    amp: bool = True
-    compile: bool = False
     ema_decay: float | None = 0.999
     ema_buffers: bool = False
     log_interval: int = 100
@@ -203,7 +203,7 @@ class Config:
             raise ValueError("Invalid initial_weights")
         for obj, fields in (
             (m, ("scale", "channels", "blocks")),
-            (d, ("patch_size", "batch_size", "holdout", "workers")),
+            (d, ("patch_size", "batch_size", "holdout", "workers", "prefetch_factor", "validation_batch_size")),
             (t, ("epochs", "seed", "log_interval")),
         ):
             for name in fields:
@@ -228,8 +228,8 @@ class Config:
             raise ValueError("ema_decay must be in [0, 1) or null")
         if any(type(step) is not int or step < 1 for step in opt.milestones):
             raise ValueError("milestones must contain positive epoch numbers")
-        for name, flag in (("amp", t.amp), ("compile", t.compile), ("ema_buffers", t.ema_buffers), ("y_only", ev.y_only)):
-            if type(flag) is not bool:
+        for name, value in (("ema_buffers", t.ema_buffers), ("y_only", ev.y_only)):
+            if type(value) is not bool:
                 raise ValueError(f"{name} must be true or false")
         if ev.selection_metric not in ("psnr", "lpips"):
             raise ValueError("selection_metric must be psnr or lpips")
@@ -244,8 +244,8 @@ class Config:
 
         Returns:
             dict: Recipe fields that affect the training state or checkpoint selection.
-                The target epoch, logging interval, worker count, initial weights and
-                standalone benchmarks may change between invocations.
+                The target epoch, logging, I/O settings, initial weights and standalone
+                benchmarks may change between invocations.
         """
         settings = asdict(self)
         for section, name in (
@@ -253,6 +253,8 @@ class Config:
             ("train", "epochs"),
             ("train", "log_interval"),
             ("data", "workers"),
+            ("data", "prefetch_factor"),
+            ("data", "validation_batch_size"),
             ("evaluation", "benchmarks"),
         ):
             del settings[section][name]

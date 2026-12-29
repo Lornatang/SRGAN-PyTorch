@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Standardized on numbered Parquet shards in each snapshot's `data/` directory and removed the fixed ImageNet row count.
+- Batched bicubic downsampling on the training device and cached equal-size validation pairs on the CPU.
+- Enabled CUDA mixed precision, fused Adam, cuDNN tuning and compilation on supported devices. Removed training performance switches.
+- Added distributed training with a global batch size, per-rank random states and one writer for asynchronous checkpoints.
+- Made prediction precision automatic. CUDA uses FP16 and CPU uses FP32. Removed `--half` and the `half` argument to `Predictor`.
+- Reduced repeated work in content normalization, SSIM, loss reporting and best-weight exports.
 - Training and evaluation now load pinned Hub or local Parquet snapshots on demand through the Arrow cache, without a separate extraction step.
 - Replaced the flat recipes with explicit model, data, training, optimizer, loss and evaluation sections.
 - Reserved a fixed ImageNet holdout for checkpoint selection. Set5 and Set14 are independent reporting benchmarks.
@@ -10,7 +16,7 @@
 - Unified the SRResNet and SRGAN updates, skipped disabled networks and recorded successful optimizer updates separately from batches.
 - Consolidated related code within the existing packages. Training and validation share one ordered snapshot of the original images.
 - Added configurable prediction batches and tiled prediction. Image exports now round to the nearest 8-bit level.
-- Kept standalone v1 weights and introduced v2 training checkpoints with data and feature-extractor checks on resume.
+- Kept standalone v1 weights and introduced v3 training checkpoints with dataset, feature extractor, device and process count checks on resume.
 - Stabilized SSIM on flat patches and refreshed the Set5 and Set14 measurements.
 - Clipped bicubic training inputs to the RGB range and kept discriminator BatchNorm statistics fixed during generator updates.
 - Added per-image random crops, augmentation and bicubic downsampling for training on full-resolution images of varying sizes.

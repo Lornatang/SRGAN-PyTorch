@@ -13,10 +13,15 @@
 # ==============================================================================
 import hashlib
 import random
+from concurrent.futures import Executor, Future
+from copy import copy
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from shutil import copyfile
+from typing import Any
 
 import torch
+import torch.distributed as dist
 from torch import nn
 
 from srgan.models import Discriminator, Generator
@@ -100,15 +105,19 @@ def _save(path: Path, payload: dict) -> None:
         torch.save(payload, temporary)
 
 
-def save_weights(path: Path, model: Generator | Discriminator) -> None:
+def save_weights(path: Path, model: Generator | Discriminator, *, copies: tuple[Path, ...] = ()) -> None:
     """Export a standalone network with its constructor parameters.
 
     Args:
         path (Path): Destination for the portable model.
         model (Generator | Discriminator): Unwrapped generator or discriminator.
+        copies (tuple[Path, ...], optional): Additional names for the same serialized weights.
     """
     kind = "generator" if isinstance(model, Generator) else "discriminator"
     _save(path, {"format": "srgan.weights.v1", "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()})
+    for destination in copies:
+        with atomic_output(destination) as temporary:
+            copyfile(path, temporary)
 
 
 def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminator:
@@ -133,27 +142,65 @@ def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminat
     return model.eval()
 
 
-def save_checkpoint(path: Path, progress: Progress, components: dict, settings: dict) -> None:
-    """Persist one consistent snapshot at an epoch boundary.
+def _cpu_snapshot(value: Any) -> Any:
+    """Detach a checkpoint tree from live parameters and optimizer buffers.
+
+    Args:
+        value (Any): Nested state dictionaries, sequences, tensors or scalar metadata.
+
+    Returns:
+        Any: Independent host storage. Wait for queued CUDA copies before reading it.
+    """
+    if isinstance(value, torch.Tensor):
+        return value.detach().to(device="cpu", copy=True, non_blocking=True)
+    if isinstance(value, dict):
+        result = copy(value)
+        for key, item in value.items():
+            result[key] = _cpu_snapshot(item)
+        return result
+    if isinstance(value, (list, tuple)):
+        return type(value)(_cpu_snapshot(item) for item in value)
+    return value
+
+
+def save_checkpoint(path: Path, progress: Progress, components: dict, settings: dict, *, executor: Executor | None = None) -> Future[None] | None:
+    """Collect random streams and publish one consistent epoch snapshot on rank zero.
 
     Args:
         path (Path): Checkpoint destination.
         progress (Progress): Epoch, step and validation history.
-        components (dict): Named models, optimizers, schedulers, EMA and gradient scaler.
+        components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
         settings (dict): Training settings that must agree on resume.
+        executor (Executor | None, optional): Background writer. Omit for synchronous saves.
+
+    Returns:
+        Future[None] | None: Pending write on the primary rank, or None for other ranks
+            and synchronous writes.
     """
-    _save(
-        path,
-        {
-            "format": "srgan.training.v2",
-            "settings": settings,
-            "progress": asdict(progress),
-            "states": {name: component.state_dict() for name, component in components.items()},
-            "python_rng": random.getstate(),
-            "torch_rng": torch.get_rng_state(),
-            "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else [],
-        },
-    )
+    cuda = settings.get("device_type") == "cuda"
+    rng = {"python": random.getstate(), "torch": torch.get_rng_state(), "cuda": torch.cuda.get_rng_state() if cuda else None}
+    world_size = settings.get("world_size", 1)
+    streams: list[Any] | None = [rng]
+    if world_size > 1:
+        streams = [None] * world_size if dist.get_rank() == 0 else None
+        dist.gather_object(rng, streams, dst=0)
+        if streams is None:
+            return None
+    payload = {
+        "format": "srgan.training.v3",
+        "settings": settings,
+        "progress": asdict(progress),
+        "states": {name: component.state_dict() for name, component in components.items()},
+        "rank_rng": streams,
+    }
+    if executor is not None:
+        snapshot = _cpu_snapshot(payload)
+        if torch.cuda.is_initialized():
+            # Wait once for all nonblocking tensor copies before the writer reads host memory.
+            torch.cuda.current_stream().synchronize()
+        return executor.submit(_save, path, snapshot)
+    _save(path, payload)
+    return None
 
 
 def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress:
@@ -171,12 +218,14 @@ def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress
         ValueError: If the checkpoint format, training settings or component names differ.
     """
     data = torch.load(path, map_location="cpu", weights_only=True)
-    if data.get("format") != "srgan.training.v2" or data["settings"] != settings or data["states"].keys() != components.keys():
+    if data.get("format") != "srgan.training.v3" or data["settings"] != settings or data["states"].keys() != components.keys():
         raise ValueError(f"Checkpoint does not match the training configuration: {path}")
     for name, component in components.items():
         component.load_state_dict(data["states"][name])
-    random.setstate(data["python_rng"])
-    torch.set_rng_state(data["torch_rng"])
-    if data["cuda_rng"] and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(data["cuda_rng"][: torch.cuda.device_count()])
+    rank = dist.get_rank() if settings.get("world_size", 1) > 1 else 0
+    rng = data["rank_rng"][rank]
+    random.setstate(rng["python"])
+    torch.set_rng_state(rng["torch"])
+    if rng["cuda"] is not None:
+        torch.cuda.set_rng_state(rng["cuda"])
     return Progress(**data["progress"])

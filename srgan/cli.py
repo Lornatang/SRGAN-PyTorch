@@ -13,6 +13,7 @@
 # ==============================================================================
 import argparse
 import json
+import os
 from pathlib import Path
 
 from .config import PRETRAINED_DIR
@@ -49,7 +50,6 @@ def main(argv: list[str] | None = None) -> None:
     prediction.add_argument("--weights", type=Path, default=Path(PRETRAINED_DIR, "srgan-x4.pt"), help="Standalone generator (default: srgan-x4.pt)")
     prediction.add_argument("--input", type=Path, required=True, help="Source file or directory")
     prediction.add_argument("--output", type=Path, required=True, help="Destination file or directory")
-    prediction.add_argument("--half", action="store_true", help="Use float16 on CUDA")
     prediction.add_argument("--batch-size", type=int, default=1, help="Maximum folder batch size")
     prediction.add_argument("--tile-size", type=int, help="Tile width and height in input pixels")
     prediction.add_argument("--tile-overlap", type=int, help="Context per edge in input pixels (automatic by default)")
@@ -60,7 +60,9 @@ def main(argv: list[str] | None = None) -> None:
     elif args.task == "train":
         from .engine.trainer import train
 
-        print(train(args.config, device=args.device, resume=args.resume))
+        run = train(args.config, device=args.device, resume=args.resume)
+        if int(os.environ.get("RANK", "0")) == 0:
+            print(run)
     elif args.task == "evaluate":
         from .engine.evaluator import evaluate
 
@@ -69,8 +71,6 @@ def main(argv: list[str] | None = None) -> None:
     else:
         from .engine.predictor import Predictor
 
-        predictor = Predictor(
-            args.weights, args.device, args.half, batch_size=args.batch_size, tile_size=args.tile_size, tile_overlap=args.tile_overlap
-        )
+        predictor = Predictor(args.weights, args.device, batch_size=args.batch_size, tile_size=args.tile_size, tile_overlap=args.tile_overlap)
         predictor.predict(args.input, args.output)
         print(args.output)

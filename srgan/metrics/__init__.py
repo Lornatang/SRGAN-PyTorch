@@ -24,16 +24,19 @@ from torch.nn import functional as F
 _CALIBRATION_SHA256 = "4a5350f23600cb79923ce65bb07cbf57dca461329894153e05a1346bd531cf76"
 
 
-@lru_cache(maxsize=1)
-def _gaussian_kernel() -> torch.Tensor:
+@lru_cache(maxsize=8)
+def _gaussian_kernel(device: torch.device) -> torch.Tensor:
     """Build one axis of the separable 11 by 11 SSIM window.
+
+    Args:
+        device (torch.device): Device on which to reuse the double-precision kernel.
 
     Returns:
         torch.Tensor: A normalized Gaussian row with standard deviation 1.5.
     """
     offsets = torch.arange(-5, 6, dtype=torch.float64)
     weights = torch.exp(-offsets.square() / (2 * 1.5**2))
-    return weights / weights.sum()
+    return (weights / weights.sum()).to(device)
 
 
 def _ssim(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -49,25 +52,18 @@ def _ssim(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     # Subtracting nearly equal second moments in float32 can produce SSIM above one on flat patches.
     x, y = (x * 255).round().double(), (y * 255).round().double()
     channels = x.size(1)
-    horizontal = _gaussian_kernel().to(x).expand(channels, 1, 1, 11)
+    horizontal = _gaussian_kernel(x.device).expand(channels, 1, 1, 11)
     vertical = horizontal.transpose(2, 3)
 
-    def smooth(value: torch.Tensor) -> torch.Tensor:
-        """Compute local means independently for each channel.
-
-        Args:
-            value (torch.Tensor): Per-pixel intensity or product.
-
-        Returns:
-            torch.Tensor: Gaussian-weighted means over valid windows.
-        """
-        rows = F.conv2d(value, horizontal, groups=channels)
-        return F.conv2d(rows, vertical, groups=channels)
-
-    mx, my = smooth(x), smooth(y)
-    vx = (smooth(x * x) - mx.square()).clamp_min(0)
-    vy = (smooth(y * y) - my.square()).clamp_min(0)
-    covariance = smooth(x * y) - mx * my
+    # Smooth all five moments together with one horizontal and one vertical convolution.
+    moments = torch.cat((x, y, x.square(), y.square(), x * y))
+    rows = F.conv2d(moments, horizontal, groups=channels)
+    del moments
+    mx, my, xx, yy, xy = F.conv2d(rows, vertical, groups=channels).chunk(5)
+    del rows
+    vx = (xx - mx.square()).clamp_min(0)
+    vy = (yy - my.square()).clamp_min(0)
+    covariance = xy - mx * my
     c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
     luminance = (2 * mx * my + c1) / (mx.square() + my.square() + c1)
     contrast = (2 * covariance + c2) / (vx + vy + c2)

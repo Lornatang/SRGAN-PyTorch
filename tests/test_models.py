@@ -47,6 +47,10 @@ def test_content_loss_backpropagates_only_to_generated_pixels():
     """Keep the feature extractor frozen while training the generator."""
     features = nn.Conv2d(3, 4, 1)
     loss = ContentLoss(features)
+    assert dict(loss.named_buffers()).keys() == {"mean", "std"}
+    assert not {"mean", "std"}.intersection(loss.state_dict())
+    torch.testing.assert_close(loss.mean.flatten(), torch.tensor([0.485, 0.456, 0.406]))
+    torch.testing.assert_close(loss.std.flatten(), torch.tensor([0.229, 0.224, 0.225]))
     sr = torch.rand(1, 3, 8, 8, requires_grad=True)
     loss(sr, torch.zeros_like(sr)).backward()
     assert sr.grad is not None and sr.grad.abs().sum() > 0

@@ -12,7 +12,9 @@
 # limitations under the License.
 # ==============================================================================
 import hashlib
+import random
 import re
+from itertools import batched
 from pathlib import Path
 
 import cv2
@@ -22,7 +24,7 @@ import pyarrow.parquet as pq
 import torch
 from datasets.arrow_dataset import Dataset as ArrowDataset
 from huggingface_hub import snapshot_download
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
 from srgan.config import Config, Source
 from srgan.utils.image import to_tensor
@@ -36,29 +38,24 @@ def _shards(root: Path, split: str) -> list[Path]:
     """Resolve the Parquet files for one split in shard order.
 
     Args:
-        root (Path): Snapshot directory, optionally containing a data subdirectory.
+        root (Path): Snapshot directory containing a data subdirectory.
         split (str): Filename prefix identifying the requested split.
 
     Returns:
-        list[Path]: A single split file or a complete sequence of numbered shards.
+        list[Path]: Complete sequence of numbered shards.
 
     Raises:
         FileNotFoundError: If no Parquet files match the split.
-        ValueError: If shard indices or totals disagree, or both layouts are present.
+        ValueError: If shard indices or totals disagree, or the split is not numbered.
     """
     folder = Path(root, "data")
-    if not folder.is_dir():
-        folder = root
+    if Path(folder, f"{split}.parquet").exists():
+        raise ValueError(f"Expected numbered Parquet shards for {split} in {folder}")
     paths = sorted(folder.glob(f"{split}-*.parquet"))
-    single = Path(folder, f"{split}.parquet")
-    if single.is_file() and not paths:
-        return [single]
     if not paths:
         raise FileNotFoundError(f"No Parquet shards for split {split!r} in {folder}")
-    pattern = re.compile(rf"{re.escape(split)}-(\d+)-of-(\d+)\.parquet")
     for index, path in enumerate(paths):
-        match = pattern.fullmatch(path.name)
-        if single.exists() or not match or tuple(map(int, match.groups())) != (index, len(paths)):
+        if path.name != f"{split}-{index:05d}-of-{len(paths):05d}.parquet":
             raise ValueError(f"Incomplete or inconsistent shard set for {split} at {path}")
     return paths
 
@@ -82,8 +79,7 @@ class Snapshot:
 
         Raises:
             FileNotFoundError: If a local snapshot or the requested split is missing.
-            ValueError: If the source, shard layout, schema, filenames or expected
-                ImageNet sample count is invalid.
+            ValueError: If the source, shard layout, schema or filenames are invalid.
         """
         root = Path(source.dataset)
         revision = None
@@ -95,7 +91,7 @@ class Snapshot:
                     source.dataset,
                     repo_type="dataset",
                     revision=source.revision,
-                    allow_patterns=[f"data/{source.split}-*.parquet", f"data/{source.split}.parquet"],
+                    allow_patterns=[f"data/{source.split}-*.parquet"],
                 )
             )
             revision = root.name
@@ -125,8 +121,6 @@ class Snapshot:
         if not paired:
             if len(set(n.casefold() for n in self.names)) != len(self.names):
                 raise ValueError("Duplicate training image name")
-            if source.dataset == "ChangyuLiu/ImageNet" and len(self.names) != 4891:
-                raise ValueError(f"Expected 4891 ImageNet originals, found {len(self.names)}")
             self.order = sorted(range(len(self.names)), key=lambda i: hashlib.sha256(self.names[i].encode()).digest())
         self.metadata = {"dataset": source.dataset, "revision": revision, "split": source.split, "sha256": digests, "rows": len(self.names)}
 
@@ -164,10 +158,11 @@ class TrainingDataset(Dataset):
         snapshot (Snapshot): Full-resolution originals shared by both partitions.
         scale (int): Factor used to downsample each target.
         patch_size (int): Target side length for random training crops.
-        validation (bool): Whether to return deterministic center crops.
+        validation (bool): Whether to return cached center crops.
+        epoch (torch.Tensor): Epoch counter shared with persistent loader workers.
     """
 
-    def __init__(self, snapshot: Snapshot, scale: int, patch_size: int, holdout: int, *, validation: bool = False):
+    def __init__(self, snapshot: Snapshot, scale: int, patch_size: int, holdout: int, *, validation: bool = False, seed: int = 0):
         """Select a partition of the source images.
 
         Args:
@@ -176,6 +171,7 @@ class TrainingDataset(Dataset):
             patch_size (int): Side length of a training crop in high-resolution pixels.
             holdout (int): Number of originals reserved for validation.
             validation (bool, optional): Select the held-out originals. Defaults to training.
+            seed (int, optional): Base seed for repeatable per-epoch augmentation.
 
         Raises:
             ValueError: If either partition would be empty.
@@ -186,6 +182,9 @@ class TrainingDataset(Dataset):
         self.indices = order[:holdout] if validation else order[holdout:]
         self.snapshot, self.scale, self.patch_size = snapshot, scale, patch_size
         self.validation = validation
+        self.seed = seed
+        self.epoch = torch.zeros((), dtype=torch.long)
+        self._cache: dict[int, dict] = {}
 
     def __len__(self) -> int:
         """Count the originals assigned to this partition.
@@ -196,19 +195,28 @@ class TrainingDataset(Dataset):
         return len(self.indices)
 
     def __getitem__(self, index: int) -> dict:
-        """Crop an original and generate its aligned low-resolution input.
+        """Return a training crop or a cached validation pair.
 
         Args:
-            index (int): Position within the training or validation partition.
+            index (int): Position within the selected partition.
 
         Returns:
-            dict: Normalized CHW RGB tensors under ``lr`` and ``gt``, plus the source
-                filename under ``name``. Only training samples receive random augmentation.
+            dict: Training returns an RGB uint8 target for batched downsampling.
+                Validation returns a normalized float32 input and target pair.
         """
         row = self.indices[index]
+        if row in self._cache:
+            return self._cache[row]
         image = self.snapshot.decode("image", row)
-        gt = to_tensor(crop_patch(image, None if self.validation else self.patch_size))
-        return {"lr": downsample(gt, self.scale), "gt": gt, "name": self.snapshot.names[row]}
+        name = self.snapshot.names[row]
+        if not self.validation:
+            # Augmentation is independent of worker scheduling and rank assignment.
+            rng = random.Random(f"{self.seed}:{int(self.epoch)}:{name}")
+            patch = crop_patch(image, self.patch_size, rng=rng)
+            return {"gt": to_tensor(patch, normalize=False), "name": name}
+        gt = to_tensor(crop_patch(image))
+        self._cache[row] = {"lr": downsample(gt, self.scale), "gt": gt, "name": name}
+        return self._cache[row]
 
 
 class PairedDataset(Dataset):
@@ -284,35 +292,56 @@ def _init_worker(worker_id: int) -> None:
     torch.set_num_threads(1)
 
 
-def training_loaders(config: Config, device: torch.device) -> tuple[DataLoader, DataLoader, dict]:
-    """Build training and validation loaders from disjoint sets of originals.
+def training_loaders(config: Config, device: torch.device, *, rank: int = 0, world_size: int = 1) -> tuple[DataLoader, DataLoader, dict]:
+    """Build a sharded training loader and a size-bucketed holdout loader.
 
     Args:
-        config (Config): Recipe defining the input snapshot, holdout and batch sizes.
-        device (torch.device): Destination device used to decide whether to pin host memory.
+        config (Config): Recipe defining the input snapshot, holdout and global batch size.
+        device (torch.device): Target device for the batches.
+        rank (int, optional): Process index within the training group.
+        world_size (int, optional): Number of processes sharing a global batch.
 
     Returns:
-        tuple[DataLoader, DataLoader, dict]: Shuffled training loader, deterministic
-            validation loader and snapshot metadata including held-out filenames.
+        tuple[DataLoader, DataLoader, dict]: Training and validation loaders plus
+            identical dataset metadata on every rank.
 
     Raises:
-        ValueError: If the holdout leaves too few images for a complete training batch.
+        ValueError: If the global batch cannot be split evenly or the partition is too small.
     """
     data = config.data
+    if not 0 <= rank < world_size or data.batch_size % world_size:
+        raise ValueError("Use a valid rank and a global batch_size divisible by world_size")
     snapshot = Snapshot(data.train, paired=False)
     args = (snapshot, config.model.scale, data.patch_size, data.holdout)
-    train_data = TrainingDataset(*args)
+    train_data = TrainingDataset(*args, seed=config.train.seed)
     validation = TrainingDataset(*args, validation=True)
     if len(train_data) < data.batch_size:
         raise ValueError("Training images must fill at least one batch after reserving holdout")
+
+    pin = device.type == "cuda"
+    if data.workers:
+        train_data.epoch.share_memory_()
+    sampler = DistributedSampler(train_data, world_size, rank, shuffle=True, seed=config.train.seed, drop_last=True)
     training = DataLoader(
         train_data,
-        batch_size=data.batch_size,
-        shuffle=True,
+        batch_size=data.batch_size // world_size,
+        sampler=sampler,
         num_workers=data.workers,
-        pin_memory=device.type == "cuda",
+        persistent_workers=data.workers > 0,
+        prefetch_factor=data.prefetch_factor if data.workers else None,
+        multiprocessing_context="spawn" if data.workers else None,
+        generator=torch.Generator().manual_seed(config.train.seed + rank),
+        pin_memory=pin,
         drop_last=True,
         worker_init_fn=_init_worker,
     )
+
+    # Never pad the holdout with duplicates. A rank may have no validation images.
+    groups: dict[int, list[int]] = {}
+    for index in range(rank, len(validation), world_size):
+        side = validation[index]["gt"].size(-1)
+        groups.setdefault(side, []).append(index)
+    batches = [list(batch) for group in groups.values() for batch in batched(group, data.validation_batch_size)]
+    holdout = DataLoader(validation, batch_sampler=batches, pin_memory=pin, generator=torch.Generator())
     metadata = {**snapshot.metadata, "training_images": len(train_data), "holdout": [snapshot.names[i] for i in validation.indices]}
-    return training, DataLoader(validation, batch_size=1), metadata
+    return training, holdout, metadata

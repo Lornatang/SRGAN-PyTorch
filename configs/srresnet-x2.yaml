@@ -14,12 +14,12 @@ data:
   patch_size: 96
   batch_size: 16
   workers: 4
+  prefetch_factor: 2
+  validation_batch_size: 8
 
 train:
   epochs: 90
   seed: 0
-  amp: true
-  compile: false
   ema_decay: 0.999
   ema_buffers: false
   log_interval: 100

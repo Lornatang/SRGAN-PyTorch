@@ -24,7 +24,8 @@ srgan predict --input assets/comic.png --output results/comic-x4.png
 | <img src="assets/comic.png" width="180" alt="Input comic"> | <img src="assets/sr_comic.png" width="180" alt="Upscaled comic"> |
 
 Prediction selects CUDA when available. Use `--device cpu` for the CPU or `--device cuda:1` to select a GPU.
-Add `--half` for half-precision CUDA prediction. A folder processes one image at a time by default.
+Prediction uses FP16 on CUDA and FP32 on CPU. Benchmark evaluation stays in FP32.
+A folder processes one image at a time by default.
 Use `--batch-size` to batch matching sizes, or `--tile-size` to process a large image in smaller regions.
 
 ```shell
@@ -64,6 +65,8 @@ image extraction step. Use a [local Parquet snapshot](docs/experiments.md#inputs
 | [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
 
 Training loads only the ImageNet snapshot. Evaluation loads only the selected benchmarks.
+The reader resolves numbered shards inside each snapshot's `data/` directory. For example, both benchmark
+repositories contain `data/test-00000-of-00001.parquet`. Use the repository ID or the local snapshot root as `dataset`.
 
 ## Evaluate
 
@@ -105,6 +108,16 @@ python -m pip install -e ".[train]"
 srgan train --config configs/srresnet-x4.yaml
 ```
 
+CUDA training automatically uses mixed precision, channels-last tensors, cuDNN tuning and fused Adam.
+On supported CUDA systems with Triton, PyTorch compiles the training networks on first use.
+Adjust the numeric [loader and batch settings](docs/experiments.md#training-performance) to fit your hardware.
+
+For two GPUs, launch one process per GPU. The default global batch of 16 gives each GPU eight patches.
+
+```shell
+torchrun --standalone --nproc-per-node=2 --module srgan train --config configs/srresnet-x4.yaml --device cuda
+```
+
 For SRGAN, set `model.initial_weights` to your own SRResNet generator or download the default initialization.
 
 ```shell
@@ -114,8 +127,8 @@ srgan train --config configs/srgan-x4.yaml
 
 The first default SRGAN run also needs the VGG19 and SqueezeNet weights.
 Use `best.pt` for the selected generator and [resume from `last.pt`](docs/experiments.md#resume).
-The new recipes and full training checkpoints replace the flat YAML and v1 training state.
-Standalone v1 model weights remain supported.
+Remove `train.amp` and `train.compile` from older recipes. Start a new run from standalone v1 weights
+if the old checkpoint predates per-rank state tracking.
 
 ## Python API
 
@@ -129,7 +142,7 @@ Public classes and helpers are available from the top-level `srgan` package.
 import cv2
 from srgan import Predictor
 
-predictor = Predictor("results/pretrained_models/srgan-x4.pt", device="auto", half=False)
+predictor = Predictor("results/pretrained_models/srgan-x4.pt", device="auto")
 predictor.predict("assets/comic.png", "results/comic-x4.png")
 predictor.predict("images", "results/upscaled")
 
@@ -139,7 +152,6 @@ result = predictor(image)
 
 - `weights` is a generator file from `srgan download` or `train`.
 - `device` accepts `"auto"`, `"cpu"`, or a CUDA device such as `"cuda:0"`.
-- `half=True` runs the network in float16 on CUDA.
 - `predict()` accepts a file or directory. A directory writes one output image per input file.
 - `batch_size`, `tile_size` and `tile_overlap` accept the same settings as the corresponding CLI options.
 - `predictor(image)` accepts and returns OpenCV-style NumPy arrays (`uint8`, HWC, BGR).
@@ -173,9 +185,10 @@ from dataclasses import replace
 
 from srgan import load_config, train
 
-base = load_config("configs/srresnet-x4.yaml")
-config = replace(base, train=replace(base.train, epochs=5), data=replace(base.data, batch_size=8))
-run_dir = train(config, device="auto", output="results/train")
+if __name__ == "__main__":
+    base = load_config("configs/srresnet-x4.yaml")
+    config = replace(base, train=replace(base.train, epochs=5), data=replace(base.data, batch_size=8))
+    run_dir = train(config, device="auto", output="results/train")
 ```
 
 Pass `resume="results/train/<model>/<timestamp>/last.pt"` to continue an existing run.

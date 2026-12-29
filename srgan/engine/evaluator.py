@@ -17,6 +17,7 @@ from statistics import fmean
 from typing import TypedDict
 
 import torch
+import torch.distributed as dist
 from torch import nn
 from torch.utils.data import DataLoader
 
@@ -49,6 +50,7 @@ def score(
     device: torch.device,
     output: Path | None = None,
     perceptual: nn.Module | None = None,
+    distributed: bool = False,
 ) -> Evaluation:
     """Measure image quality for a generator in evaluation mode.
 
@@ -63,6 +65,7 @@ def score(
         output (Path | None, optional): Parent directory for per-dataset predictions.
         perceptual (nn.Module | None, optional): LPIPS model accepting full RGB images
             scaled to [-1, 1]. Omit to compute only PSNR and SSIM.
+        distributed (bool, optional): Sum holdout scores and counts across disjoint rank partitions.
 
     Returns:
         Evaluation: Per-dataset counts and scores plus the mean of each metric.
@@ -74,11 +77,11 @@ def score(
     metrics = ["psnr", "ssim"] + (["lpips"] if perceptual is not None else [])
     datasets = {}
     for name, loader in loaders.items():
-        totals = torch.zeros(len(metrics), device=device, dtype=torch.float64)
+        totals = torch.zeros(len(metrics) + 1, device=device, dtype=torch.float64)
         count = 0
         for batch in loader:
-            lr = batch["lr"].to(device)
-            gt = batch["gt"].to(device)
+            lr = batch["lr"].to(device, non_blocking=True)
+            gt = batch["gt"].to(device, non_blocking=True)
             if device.type == "cuda":
                 lr = lr.contiguous(memory_format=torch.channels_last)
             sr = model(lr).clamp(0, 1)
@@ -86,14 +89,19 @@ def score(
             if perceptual is not None:
                 # LPIPS needs the full RGB image, independent of the luminance metric protocol.
                 scores.append(perceptual(sr * 2 - 1, gt * 2 - 1).flatten())
-            totals += torch.stack(scores).sum(dim=1)
+            totals[:-1] += torch.stack(scores).sum(dim=1, dtype=torch.float64)
             count += len(sr)
             if output:
                 for filename, image in zip(batch["name"], sr, strict=True):
                     write_image(Path(output, name, filename), to_bgr(image))
+        totals[-1] = count
+        if distributed:
+            dist.all_reduce(totals)
+        totals = totals.cpu()
+        count = int(totals[-1].item())
         if not count or not torch.isfinite(totals).all():
             raise ValueError(f"Empty or non-finite scores for {name}")
-        datasets[name] = dict(zip(metrics, (totals / count).tolist(), strict=True), num_images=count)
+        datasets[name] = dict(zip(metrics, (totals[:-1] / count).tolist(), strict=True), num_images=count)
     mean = {key: fmean(scores[key] for scores in datasets.values()) for key in metrics}
     return {"datasets": datasets, "mean": mean}
 

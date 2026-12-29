@@ -18,14 +18,15 @@ import numpy as np
 import torch
 
 
-def to_tensor(bgr: np.ndarray | Path) -> torch.Tensor:
-    """Convert a BGR array or image file to a normalized RGB tensor.
+def to_tensor(bgr: np.ndarray | Path, *, normalize: bool = True) -> torch.Tensor:
+    """Convert a BGR array or image file to a CHW RGB tensor.
 
     Args:
         bgr (np.ndarray | Path): Unsigned 8-bit HWC image in BGR order or a path to decode.
+        normalize (bool, optional): Scale to [0, 1]. Disable to defer conversion until after batching.
 
     Returns:
-        torch.Tensor: Float RGB image in CHW order, scaled to [0, 1].
+        torch.Tensor: RGB image in CHW order, as normalized float32 or original uint8.
 
     Raises:
         ValueError: If OpenCV cannot decode the file or the input is not an
@@ -38,7 +39,8 @@ def to_tensor(bgr: np.ndarray | Path) -> torch.Tensor:
         bgr = image
     if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
         raise ValueError("Expected an 8-bit BGR image")
-    return torch.from_numpy(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1).float() / 255
+    rgb = torch.from_numpy(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1)
+    return rgb.float().div_(255) if normalize else rgb
 
 
 def to_bgr(image: torch.Tensor) -> np.ndarray:

@@ -20,10 +20,24 @@ the embedded bytes for each requested sample.
 [set14]: https://huggingface.co/datasets/ChangyuLiu/Set14/tree/8dda982e72f45629547286319c2d10c7fd393d53
 
 The reader expects image structs containing encoded `bytes` and plain filenames without directory components.
-Store numbered shards under `data/`, for example `data/test-00000-of-00001.parquet`. A single
-`data/test.parquet` also works. The reader checks the shard sequence, required columns, unique filenames
-within each scale and the LR/GT dimensions. Set5 and Set14 require 5 and 14 bicubic pairs respectively at
-the requested scale. The stored 3× pairs are available for data inspection. Models support 2×, 4× and 8×.
+Point `dataset` at the repository or the local snapshot root. The reader looks in its `data/` subdirectory.
+The pinned snapshots have the following layout.
+
+```text
+ImageNet/data/validation-00000-of-00003.parquet
+ImageNet/data/validation-00001-of-00003.parquet
+ImageNet/data/validation-00002-of-00003.parquet
+Set5/data/test-00000-of-00001.parquet
+Set14/data/test-00000-of-00001.parquet
+```
+
+The filename contains the split, a zero-based five-digit index and the total shard count. Even a single
+shard needs its index and count. Root-level files and unnumbered names such as `data/test.parquet` are
+unsupported. An incomplete sequence or a mismatched count fails before training starts.
+
+The reader validates the required columns, unique filenames within each scale and the LR/GT dimensions.
+Set5 and Set14 require 5 and 14 bicubic pairs respectively at the requested scale. The stored 3× pairs are
+available for data inspection. Models support 2×, 4× and 8×.
 
 ### Local snapshots
 
@@ -39,6 +53,8 @@ data:
   batch_size: 16
   patch_size: 96
   workers: 4
+  prefetch_factor: 2
+  validation_batch_size: 8
 
 evaluation:
   selection_metric: lpips
@@ -57,29 +73,31 @@ the split and schema on load. Images are decoded as they are read. For evaluatio
 
 ### Training and validation
 
-The ImageNet classification split is called `validation`. For super-resolution, the reader orders its
-4,891 originals by SHA-256 of the UTF-8 filename. The first `data.holdout` filenames form a fixed validation
-set across seeds, scales and stages. The default leaves 4,791 training and 100 validation originals.
+The ImageNet classification split is called `validation`. The reader accepts any number of originals that
+leaves room for a full training batch after reserving the holdout. It orders the filenames by the SHA-256
+digest of their UTF-8 bytes. The first `data.holdout` names form a fixed validation set across seeds, scales
+and stages. The pinned snapshot has 4,891 originals, leaving 4,791 for training and 100 for validation.
 The split separates filenames within this run. It gives no guarantee about the training history of
 externally supplied weights.
 
-For training, the reader samples a square crop per original, rotates it by a multiple of 90° and optionally
-flips it horizontally. It pads short axes by repeating edge pixels. Cropping takes place on uint8 pixels
-before RGB conversion and normalization. Antialiased bicubic downsampling generates the LR image. A 96 × 96
-target gives a 48 × 48, 24 × 24 or 12 × 12 input. Incomplete training batches are dropped.
+For each training image, the reader uses the seed, epoch and filename to choose a square crop, a rotation
+in 90° steps and a possible horizontal flip. It extends short axes by repeating edge pixels. Workers send
+only uint8 RGB targets. The training device normalizes each batch and generates LR inputs with antialiased
+bicubic filtering in FP32. A 96 × 96 target gives a 48 × 48, 24 × 24 or 12 × 12 input. Incomplete training
+batches are dropped.
 
 For validation, each held-out original yields one centered square with no random augmentation. Its side
 is the shorter axis rounded down to a multiple of eight and limited to 64–256 pixels, with edge extension
-if needed. The same downsampler generates the LR input. Standalone benchmarks instead read their supplied
-LR and GT bytes at the requested scale.
+if needed. Each process caches its own validation pairs in host memory and batches equal sizes together.
+Standalone benchmarks read the supplied full LR and GT images at the requested scale, one pair at a time.
 
 ## Recipes
 
 | Section | Behavior |
 | --- | --- |
 | `model` | Set the stage, scale, channels, residual blocks and initial weights. Published generators use 64 channels and 16 blocks. |
-| `data` | Set the training source, holdout count, batch size, workers and patch size. The patch size must be divisible by the scale. |
-| `train` | Set epochs, seed, AMP, compilation, logging interval, EMA decay and buffer policy. AMP runs on CUDA. |
+| `data` | Set the source, holdout, batches, workers, prefetch and patch size. The patch size must be divisible by the scale. |
+| `train` | Set epochs, seed, logging interval, EMA decay and buffer policy. |
 | `optimizer` | Adam uses `lr` and `eps` (1e-8 at 4×, 1e-4 at 2× and 8×). Each milestone multiplies the learning rate by `gamma`. |
 | `loss` | SRResNet uses a positive pixel weight alone. SRGAN requires at least one positive weight. |
 | `evaluation` | `selection_metric` selects `best.pt`, `benchmarks` lists standalone datasets and `y_only` sets the PSNR and SSIM color space. |
@@ -92,6 +110,42 @@ pixels. The VGG19 and discriminator inputs are clipped to [0, 1]. VGG19 features
 ReLU. A zero content or adversarial weight skips construction of the corresponding network. The
 discriminator keeps its BatchNorm statistics fixed during the generator update. Adaptive pooling preserves
 the 6 × 6 classifier input used by the published 96 × 96 model.
+
+### Training performance
+
+The training loop selects optimizations automatically. Remove the old `train.amp` and `train.compile` fields.
+Tune throughput and memory use with the numeric settings below.
+
+| Field | Default | Meaning |
+| --- | ---: | --- |
+| `data.batch_size` | 16 | Total number of patches per step across all processes |
+| `data.workers` | 4 | Persistent loader processes per rank. Zero loads data in the training process |
+| `data.prefetch_factor` | 2 | Batches queued by each worker when workers are active |
+| `data.validation_batch_size` | 8 | Maximum number of equal-size validation pairs per rank |
+| `train.log_interval` | 100 | Steps between reports, starting at the first step of each epoch |
+
+CUDA training uses pinned host batches, channels-last convolutions, mixed precision with gradient scaling
+and fused Adam. cuDNN tunes the fixed training shapes. On CUDA devices with compute capability 7.0 or
+higher and Triton installed, PyTorch compiles the generator, discriminator loss and content loss as needed.
+The first steps can take longer to compile. CPU training uses eager FP32. Validation and benchmark scoring
+use the unwrapped generator in FP32.
+
+When using the Python API in a script, put the call to `train()` inside an `if __name__ == "__main__":` guard
+so spawned workers can import the script safely.
+
+### Distributed training
+
+Launch one process per GPU with `torchrun`. The same commands work for SRResNet and SRGAN.
+
+```shell
+torchrun --standalone --nproc-per-node=2 --module srgan train --config configs/srresnet-x4.yaml --device cuda
+```
+
+CUDA ranks use NCCL and select their device from `LOCAL_RANK`. CPU ranks use Gloo. The global batch size
+must be divisible by the process count. For example, two ranks receive eight patches each with a batch of 16.
+Each rank keeps local BatchNorm statistics during training. Before validation, ranks synchronize buffers from
+rank zero. They partition the holdout without padding and sum scores and sample counts across ranks.
+Only rank zero writes logs and model files. Make the same inputs and resume path visible to every rank.
 
 ### Checkpoint selection
 
@@ -107,7 +161,7 @@ Each fresh run creates `results/train/<recipe-name>/<timestamp>/`.
 
 | File | Contents |
 | --- | --- |
-| `config.yaml`, `environment.json` | Effective recipe, Python, libraries, device and Git revision when available |
+| `config.yaml`, `environment.json` | Recipe, Python, libraries, device, backend, precision, optimizer, rank count and Git revision |
 | `data.json` | Training source, split, resolved revision, shard hashes, counts and validation filenames |
 | `metrics.csv`, `tensorboard/` | Epoch scores, optimizer update counts in CSV and training losses in TensorBoard |
 | `best.pt` | Generator selected by the configured metric |
@@ -117,8 +171,14 @@ Each fresh run creates `results/train/<recipe-name>/<timestamp>/`.
 
 `step` counts processed batches. `generator_updates` and `discriminator_updates` count successful optimizer
 steps, which may differ when AMP skips an update. The inference files retain the `srgan.weights.v1` format.
-The `srgan.training.v2` checkpoint includes the new split and loss settings. Older training checkpoints
-cannot resume under this protocol. Use a standalone generator as `model.initial_weights` for a new run.
+When several best files improve together, the trainer serializes the generator once and copies the result.
+A single background writer saves an independent CPU snapshot of `last.pt` and replaces the previous file
+atomically. Allow host memory for one full snapshot. The trainer waits for the pending write before the
+next save and before returning.
+
+Full `srgan.training.v3` checkpoints now record the process count, device type and random state per rank.
+Checkpoints from earlier training code lack these settings. Use an exported generator as `model.initial_weights`
+to start a fresh run with the new recipes.
 
 ## Resume
 
@@ -130,10 +190,12 @@ srgan train --config results/train/srgan-x4/RUN/config.yaml --resume results/tra
 srgan evaluate --config configs/srgan-x4.yaml --weights results/train/srgan-x4/RUN/best.pt --lpips
 ```
 
-The checkpoint takes priority over `model.initial_weights`. You may change the total epochs, logging
-interval, worker count and reporting benchmarks. Keep the same worker count for the same crop sequence.
-Resume checks the training source, shard hashes, holdout filenames and training settings. If you supplied
-a custom feature extractor, pass it again with the same module representation and weights.
+The checkpoint takes priority over `model.initial_weights`. Keep the device type and process count the same.
+For distributed runs, use the same `torchrun` launch prefix and provide `--resume` with the shared checkpoint.
+You may change the target epoch, logging interval, worker count, prefetch factor, validation batch size and
+reporting benchmarks. The crop sequence is independent of worker scheduling. Resume checks the training source,
+shard hashes, holdout filenames and training settings. If you supplied a custom feature extractor, pass it again
+with the same module representation and weights.
 
 ## Evaluation protocol
 

@@ -11,7 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import random
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -42,14 +41,14 @@ def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
     fetch = Mock(return_value=str(tmp_path))
     monkeypatch.setattr("srgan.data.dataset.snapshot_download", fetch)
     data = PairedDataset(Source("org/example", "test", "v2"), 2)
-    fetch.assert_called_once_with("org/example", repo_type="dataset", revision="v2", allow_patterns=["data/test-*.parquet", "data/test.parquet"])
+    fetch.assert_called_once_with("org/example", repo_type="dataset", revision="v2", allow_patterns=["data/test-*.parquet"])
     assert len(data) == 2 and data[1]["name"] == "b.png"
     assert data.snapshot.metadata["revision"] == tmp_path.name
     assert len(data.snapshot.metadata["sha256"]) == 2
     assert not list(tmp_path.rglob("*.png"))
 
 
-@pytest.mark.parametrize("file", ["test-00000-of-00002.parquet", "test-00001-of-00001.parquet", "test-bad.parquet"])
+@pytest.mark.parametrize("file", ["test-00000-of-00002.parquet", "test-00001-of-00001.parquet", "test-bad.parquet", "test.parquet"])
 def test_missing_shards(tmp_path, file):
     """Check that missing or incorrectly numbered shards are rejected.
 
@@ -151,6 +150,22 @@ def test_local_folder_of_images_is_not_a_dataset(tmp_path):
         PairedDataset(Source(str(tmp_path)), 2)
 
 
+def test_snapshot_layout_and_training_size(tmp_path, monkeypatch):
+    """Require a numbered split under data and accept new ImageNet snapshot sizes.
+
+    Args:
+        tmp_path (Path): Temporary snapshot directory.
+        monkeypatch (pytest.MonkeyPatch): Resolves the repository to the synthetic snapshot.
+    """
+    source = Source("ChangyuLiu/ImageNet", "validation")
+    monkeypatch.setattr("srgan.data.dataset.snapshot_download", Mock(return_value=str(tmp_path)))
+    path = write(tmp_path, [{"filename": "one.png", "image": pair()["gt"]}], "validation-00000-of-00001.parquet")
+    assert len(Snapshot(source, paired=False).names) == 1
+    path.rename(Path(tmp_path, path.name))
+    with pytest.raises(FileNotFoundError, match="Parquet"):
+        Snapshot(source, paired=False)
+
+
 def test_training_and_validation_disjoint_and_stable(recipe):
     """Check that training crops vary while the separate holdout stays fixed.
 
@@ -163,11 +178,42 @@ def test_training_and_validation_disjoint_and_stable(recipe):
     assert not set(train.dataset.indices).intersection(val.dataset.indices)
     assert metadata["holdout"] == [val.dataset[0]["name"]]
     assert metadata["sha256"] and metadata["training_images"] == 2
-    before = val.dataset[0]
-    random.seed(100)
-    after = val.dataset[0]
-    torch.testing.assert_close(before["gt"], after["gt"])
-    assert len({train.dataset[0]["gt"].numpy().tobytes() for _ in range(4)}) > 1
+    assert val.dataset[0] is val.dataset[0]
+    initial = train.dataset[0]["gt"]
+    torch.testing.assert_close(train.dataset[0]["gt"], initial)
+    train.dataset.epoch.fill_(1)
+    assert not torch.equal(train.dataset[0]["gt"], initial)
+    train.dataset.epoch.zero_()
+    torch.testing.assert_close(train.dataset[0]["gt"], initial)
+
+
+def test_group_validation_and_partition_global_batches(recipe, tmp_path):
+    """Keep same-size batches and partition each image exactly once across ranks.
+
+    Args:
+        recipe (Config): Small recipe with a global training batch of two.
+        tmp_path (Path): Directory for originals with two distinct crop sizes.
+    """
+    rows = [{"filename": f"{i}.png", "image": cell(np.zeros((80 + i % 2 * 8, 96, 3), np.uint8))} for i in range(9)]
+    write(tmp_path, rows)
+    data = replace(recipe.data, train=Source(str(tmp_path)), holdout=7, validation_batch_size=2)
+    cfg = replace(recipe, data=data)
+    device = torch.device("cpu")
+    full, holdout, metadata = training_loaders(cfg, device)
+    batches = list(holdout)
+    assert sorted(len(batch["name"]) for batch in batches) == [1, 2, 2, 2]
+    assert {batch["gt"].shape[-1] for batch in batches} == {80, 88}
+    originals = []
+    validation = []
+    for rank in range(2):
+        train, val, info = training_loaders(cfg, device, rank=rank, world_size=2)
+        assert info == metadata and train.batch_size == 1
+        originals.extend(next(iter(train))["name"])
+        validation.extend(name for batch in val for name in batch["name"])
+    assert sorted(originals) == sorted(next(iter(full))["name"])
+    assert sorted(validation) == sorted(metadata["holdout"])
+    with pytest.raises(ValueError, match="divisible"):
+        training_loaders(cfg, device, world_size=3)
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
@@ -182,9 +228,11 @@ def test_training_crops_before_downsampling_and_batching(recipe, scale):
     train, _, _ = training_loaders(cfg, torch.device("cpu"))
     batch = next(iter(train))
     assert batch["gt"].shape == (2, 3, 96, 96)
-    assert batch["lr"].shape == (2, 3, 96 // scale, 96 // scale)
-    for gt, lr in zip(batch["gt"], batch["lr"], strict=True):
-        torch.testing.assert_close(downsample(gt, scale), lr)
+    assert batch["gt"].dtype == torch.uint8 and "lr" not in batch
+    gt = batch["gt"].float().div_(255)
+    lr = downsample(gt, scale)
+    assert lr.shape == (2, 3, 96 // scale, 96 // scale)
+    torch.testing.assert_close(lr, torch.stack([downsample(image, scale) for image in gt]))
 
 
 def test_undersized_patch_and_rgb_rounding():

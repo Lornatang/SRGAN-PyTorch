@@ -20,6 +20,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import torch
+import torch.distributed as dist
 import torchvision
 import yaml
 
@@ -29,7 +30,7 @@ from srgan.utils.checkpoint import Progress
 from .evaluator import Evaluation
 
 
-def record_run(run: Path, config: Config, device: torch.device, metadata: dict) -> None:
+def record_run(run: Path, config: Config, device: torch.device, metadata: dict, backend: str) -> None:
     """Write the resolved recipe, runtime environment and data provenance.
 
     Args:
@@ -37,6 +38,7 @@ def record_run(run: Path, config: Config, device: torch.device, metadata: dict) 
         config (Config): Recipe with defaults applied.
         device (torch.device): Resolved training device.
         metadata (dict): Source revision, shard hashes, counts and validation filenames.
+        backend (str): Training execution backend selected for this device.
     """
     environment = {
         "python": platform.python_version(),
@@ -45,6 +47,10 @@ def record_run(run: Path, config: Config, device: torch.device, metadata: dict) 
         "cuda": torch.version.cuda,
         "cudnn": torch.backends.cudnn.version(),
         "device": str(device),
+        "training_backend": backend,
+        "precision": "amp-fp16" if device.type == "cuda" else "fp32",
+        "optimizer": "fused Adam" if device.type == "cuda" else "Adam",
+        "world_size": dist.get_world_size() if dist.is_initialized() else 1,
         "gpu": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
     }
     root = Path(__file__).resolve().parents[2]

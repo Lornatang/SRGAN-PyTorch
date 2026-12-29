@@ -38,6 +38,7 @@ def test_recipe(stage, scale, tmp_path):
     assert config.data.train.dataset == "ChangyuLiu/ImageNet"
     assert config.data.train.split == "validation"
     assert config.data.train.revision and config.data.holdout == 100
+    assert config.data.prefetch_factor == 2 and config.data.validation_batch_size == 8
     assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14"]
     assert all(s.split == "test" and s.revision for s in config.evaluation.benchmarks)
     assert config.optimizer.eps == (1e-8 if scale == 4 else 1e-4)
@@ -63,7 +64,9 @@ def test_recipe(stage, scale, tmp_path):
         {"data": DataConfig(batch_size=0)},
         {"data": DataConfig(workers=-1)},
         {"data": DataConfig(holdout=0)},
-        {"train": TrainConfig(amp="false")},
+        {"data": DataConfig(prefetch_factor=0)},
+        {"data": DataConfig(validation_batch_size=False)},
+        {"train": TrainConfig(ema_buffers="false")},
         {"train": TrainConfig(ema_decay=1)},
         {"optimizer": OptimizerConfig(lr=-1)},
         {"optimizer": OptimizerConfig(eps=False)},
@@ -88,7 +91,19 @@ def test_reject_invalid_configuration(options):
         Config(**options)
 
 
-@pytest.mark.parametrize("bad", ["train_dir: old_folder", "optimizer: {learing_rate: 0.1}", "data: {train: {dataset: x, split: null}}", "train: 5"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "train_dir: old_folder",
+        "optimizer: {learing_rate: 0.1}",
+        "data: {train: {dataset: x, split: null}}",
+        "train: 5",
+        "train: {amp: false}",
+        "train: {compile: true}",
+        "optimizer: {fused: false}",
+        "data: {persistent_workers: true}",
+    ],
+)
 def test_reject_invalid_yaml(tmp_path, bad):
     """Check that the loader identifies invalid fields and malformed sections.
 
@@ -109,4 +124,5 @@ def test_resume_can_change_benchmarks_but_not_holdout(recipe):
         recipe (Config): Training recipe with three originals and one held-out image.
     """
     assert recipe.resume_settings() == replace(recipe, evaluation=EvaluationConfig()).resume_settings()
+    assert recipe.resume_settings() == replace(recipe, data=replace(recipe.data, workers=3, prefetch_factor=4)).resume_settings()
     assert recipe.resume_settings() != replace(recipe, data=replace(recipe.data, holdout=2)).resume_settings()

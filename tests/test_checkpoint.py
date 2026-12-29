@@ -14,6 +14,7 @@
 import hashlib
 import random
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -35,7 +36,9 @@ def test_portable_weights(tmp_path, kind):
     model = Generator(4, 8, 1) if kind == "generator" else Discriminator(4)
     model.eval()
     path = Path(tmp_path, "net.pt")
-    save_weights(path, model)
+    alias = Path(tmp_path, "alias.pt")
+    save_weights(path, model, copies=(alias,))
+    assert alias.read_bytes() == path.read_bytes()
     loaded = load_weights(path, kind)
     size = 8 if kind == "generator" else 96
     inputs = torch.rand(1, 3, size, size)
@@ -70,6 +73,34 @@ def test_resume_retains_best_optimizer_and_random_stream(tmp_path):
     torch.testing.assert_close(torch.rand(2), sample[1])
     with pytest.raises(ValueError):
         restore_checkpoint(path, components, {"scale": 8})
+    with pytest.raises(ValueError):
+        restore_checkpoint(path, components, {"scale": 4, "world_size": 2})
+
+
+def test_pending_save_keeps_epoch_boundary(tmp_path):
+    """Ensure queued checkpoints own their model, optimizer and progress values.
+
+    Args:
+        tmp_path (Path): Destination for the delayed checkpoint.
+    """
+    model = nn.Linear(2, 1)
+    optimizer = torch.optim.Adam(model.parameters())
+    model(torch.ones(1, 2)).sum().backward()
+    optimizer.step()
+    weights = model.weight.detach().clone()
+    progress = Progress(epoch=1)
+    executor = Mock()
+    path = Path(tmp_path, "last.pt")
+    future = save_checkpoint(path, progress, {"model": model, "optimizer": optimizer}, {}, executor=executor)
+    assert future is executor.submit.return_value and not path.exists()
+    progress.epoch += 1
+    optimizer.step()
+    write, target, payload = executor.submit.call_args.args
+    write(target, payload)
+    saved = torch.load(path, weights_only=True)
+    assert saved["progress"]["epoch"] == 1
+    torch.testing.assert_close(saved["states"]["model"]["weight"], weights)
+    assert saved["states"]["optimizer"]["state"][0]["step"] == 1
 
 
 def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):

@@ -32,7 +32,7 @@ class Predictor:
     Attributes:
         model (nn.Module): Fused generator in evaluation mode.
         device (torch.device): Device used for inference.
-        dtype (torch.dtype): Floating-point type used by the network.
+        dtype (torch.dtype): Float16 on CUDA and float32 on CPU.
         scale (int): Magnification factor read from the generator weights.
         batch_size (int): Maximum number of folder images considered for one batch.
         tile_size (int | None): Tile side length in input pixels, or None for full images.
@@ -43,7 +43,6 @@ class Predictor:
         self,
         weights: str | Path,
         device: str = "auto",
-        half: bool = False,
         *,
         batch_size: int = 1,
         tile_size: int | None = None,
@@ -54,7 +53,6 @@ class Predictor:
         Args:
             weights (str | Path): Standalone generator weight file.
             device (str, optional): CPU, CUDA device or automatic device selection.
-            half (bool, optional): Use float16 inference on CUDA.
             batch_size (int, optional): Maximum folder batch size. Tiled inference
                 processes one image at a time.
             tile_size (int | None, optional): Side length of the tile interior in input
@@ -63,8 +61,7 @@ class Predictor:
                 Defaults to a margin based on the number of residual blocks.
 
         Raises:
-            ValueError: If the device or tiling settings are invalid, the batch size
-                is not positive or half precision is requested without CUDA.
+            ValueError: If the device or tiling settings are invalid or the batch size is not positive.
         """
         if type(batch_size) is not int or batch_size < 1 or (tile_size is not None and (type(tile_size) is not int or tile_size < 1)):
             raise ValueError("batch_size and tile_size must be positive integers")
@@ -73,9 +70,7 @@ class Predictor:
         self.batch_size = batch_size
         self.tile_size = tile_size
         self.device = resolve_device(device)
-        if half and self.device.type != "cuda":
-            raise ValueError("Half precision prediction requires CUDA")
-        self.dtype = torch.float16 if half else torch.float32
+        self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         generator = load_weights(Path(weights))
         self.scale = generator.architecture["scale"]
         # Two 3x3 convolutions per block plus a conservative bound for head, fusion, upsampling and output.

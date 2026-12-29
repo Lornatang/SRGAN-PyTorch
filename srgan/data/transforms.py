@@ -19,13 +19,14 @@ import numpy as np
 import torch
 
 
-def crop_patch(image: np.ndarray, size: int | None = None) -> np.ndarray:
+def crop_patch(image: np.ndarray, size: int | None = None, *, rng: random.Random | None = None) -> np.ndarray:
     """Extract a random training patch or a deterministic validation crop.
 
     Args:
         image (np.ndarray): Decoded uint8 BGR image in HWC layout.
         size (int | None, optional): Training patch side in pixels. Omit for a
             centered validation patch divisible by eight and bounded to 64–256 pixels.
+        rng (random.Random | None, optional): Sample-specific random stream for training.
 
     Returns:
         np.ndarray: Square BGR crop with replicated edge padding as needed.
@@ -38,19 +39,22 @@ def crop_patch(image: np.ndarray, size: int | None = None) -> np.ndarray:
     if size is None:
         top, left = ((length - side) // 2 for length in image.shape[:2])
         return image[top : top + side, left : left + side]
-    top = random.randint(0, image.shape[0] - side)
-    left = random.randint(0, image.shape[1] - side)
-    patch = np.rot90(image[top : top + side, left : left + side], random.randrange(4))
-    return np.fliplr(patch) if random.random() < 0.5 else patch
+    if rng is None:
+        rng = random.Random()
+    top = rng.randint(0, image.shape[0] - side)
+    left = rng.randint(0, image.shape[1] - side)
+    patch = np.rot90(image[top : top + side, left : left + side], rng.randrange(4))
+    return np.fliplr(patch) if rng.random() < 0.5 else patch
 
 
-@lru_cache(maxsize=None)
-def _resize_kernel(length: int, scale: int) -> tuple[torch.Tensor, torch.Tensor]:
+@lru_cache(maxsize=128)
+def _resize_kernel(length: int, scale: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """Cache antialias weights and reflected indices for one axis.
 
     Args:
         length (int): Input length along one axis.
         scale (int): Integer reduction factor.
+        device (torch.device): Device on which to cache the kernel and indices.
 
     Returns:
         tuple[torch.Tensor, torch.Tensor]: Normalized weights and reflected sample indices.
@@ -64,14 +68,14 @@ def _resize_kernel(length: int, scale: int) -> tuple[torch.Tensor, torch.Tensor]
     centers = torch.arange(scale // 2, length, scale)
     indices = (centers[:, None] + offsets) % (2 * length)
     indices = torch.minimum(indices, 2 * length - 1 - indices)
-    return weights, indices
+    return weights.to(device), indices.to(device)
 
 
 def downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
     """Generate a low-resolution input with antialiased bicubic filtering.
 
     Args:
-        image (torch.Tensor): Normalized CHW image decoded by the dataset.
+        image (torch.Tensor): Normalized CHW image or NCHW batch.
         scale (int): Magnification of 2, 4 or 8.
 
     Returns:
@@ -85,6 +89,6 @@ def downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
     # Filtering the last axis after each transpose restores the original axis order.
     for _ in range(2):
         image = image.transpose(-2, -1)
-        weights, indices = _resize_kernel(image.size(-1), scale)
-        image = image[..., indices.to(image.device)] @ weights.to(image)
+        weights, indices = _resize_kernel(image.size(-1), scale, image.device)
+        image = image[..., indices] @ weights.to(dtype=image.dtype)
     return image.clamp_(0, 1)

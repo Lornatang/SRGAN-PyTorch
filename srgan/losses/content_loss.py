@@ -15,7 +15,6 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torchvision.models import VGG19_Weights, vgg19
-from torchvision.transforms import Normalize
 
 
 class ContentLoss(nn.Module):
@@ -23,8 +22,12 @@ class ContentLoss(nn.Module):
 
     Attributes:
         features (nn.Module): Frozen feature extractor shared by both images.
-        normalize (Normalize): Channel normalization using ImageNet statistics.
+        mean (torch.Tensor): Broadcastable ImageNet RGB means.
+        std (torch.Tensor): Broadcastable ImageNet RGB standard deviations.
     """
+
+    mean: torch.Tensor
+    std: torch.Tensor
 
     def __init__(self, features: nn.Module | None = None):
         """Freeze the feature extractor.
@@ -36,7 +39,8 @@ class ContentLoss(nn.Module):
         if features is None:
             features = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:35]
         self.features = features.eval().requires_grad_(False)
-        self.normalize = Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+        self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1), persistent=False)
+        self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
 
     def forward(self, sr: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
         """Compute the mean squared error between feature maps.
@@ -48,4 +52,6 @@ class ContentLoss(nn.Module):
         Returns:
             torch.Tensor: Scalar feature loss.
         """
-        return F.mse_loss(self.features(self.normalize(sr)), self.features(self.normalize(gt)))
+        sr_features = self.features((sr - self.mean.to(sr)) / self.std.to(sr))
+        gt_features = self.features((gt - self.mean.to(gt)) / self.std.to(gt))
+        return F.mse_loss(sr_features, gt_features)

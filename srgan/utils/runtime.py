@@ -11,7 +11,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+
 import torch
+import torch.distributed as dist
 
 
 def resolve_device(name: str) -> torch.device:
@@ -35,3 +40,36 @@ def resolve_device(name: str) -> torch.device:
     elif device.type != "cpu":
         raise ValueError(f"Unsupported device: {name}")
     return device
+
+
+@contextmanager
+def training_device(name: str) -> Iterator[torch.device]:
+    """Select a local device and own only process groups started here.
+
+    Args:
+        name (str): Requested device. Under torchrun each CUDA process uses LOCAL_RANK.
+
+    Yields:
+        torch.device: Device bound to the current training process.
+
+    Raises:
+        ValueError: If the requested CUDA index conflicts with the local rank.
+    """
+    device = resolve_device(name)
+    initialized = dist.is_initialized()
+    world_size = dist.get_world_size() if initialized else int(os.environ.get("WORLD_SIZE", "1"))
+    if world_size > 1 and device.type == "cuda":
+        local_rank = int(os.environ["LOCAL_RANK"]) if "LOCAL_RANK" in os.environ else torch.cuda.current_device()
+        if device.index is not None and device.index != local_rank:
+            raise ValueError("Use --device cuda with torchrun to select the GPU for each local rank")
+        device = resolve_device(f"cuda:{local_rank}")
+    own_group = world_size > 1 and not initialized
+    context = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
+    with context:
+        if own_group:
+            dist.init_process_group(backend="nccl" if device.type == "cuda" else "gloo")
+        try:
+            yield device
+        finally:
+            if own_group:
+                dist.destroy_process_group()
