@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Check the target epoch before restoring best weights and CSV history. A rejected resume leaves the run directory untouched.
+- Validate recipe sections at construction and share the device, rank and process count across training.
+- Clip predicted pixels once during conversion to 8-bit BGR images.
+
 - Check the installed wheel in CI and run release regressions for all 18 generator and benchmark combinations.
 - Load the SHA-256 verified LPIPS calibration on PyTorch 2.16 and check all seven learned layers.
 - Ship six recipes under `srgan/configs/`. Use a short name or a YAML path in the CLI and Python API.

@@ -11,7 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import random
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -23,8 +22,6 @@ from conftest import encode_image, make_image_pair, write_shard
 
 from srgan.config import BenchmarkSource
 from srgan.data.dataset import BenchmarkDataset, TrainingDataset, build_training_data
-from srgan.metrics.quality import compute_psnr_ssim
-from srgan.utils.image import bgr_to_tensor, bicubic_downsample, random_crop, tensor_to_bgr
 
 
 def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
@@ -183,7 +180,7 @@ def test_training_data_uses_all_originals_and_stored_validation_pairs(sample_con
     torch.testing.assert_close(train.dataset[0]["gt"], initial)
 
 
-def test_training_data_groups_benchmarks_and_partitions_global_batches(sample_config, tmp_path):
+def test_validation_batches_group_by_shape_and_rank(sample_config, tmp_path):
     """Group pairs by both dimensions and partition them without padding across ranks.
 
     Args:
@@ -197,118 +194,43 @@ def test_training_data_groups_benchmarks_and_partitions_global_batches(sample_co
     write_shard(Path(tmp_path, "B"), rows)
     cfg = replace(sample_config, data=replace(sample_config.data, validation_batch_size=2))
     device = torch.device("cpu")
-    full, batches, metadata = build_training_data(cfg, device)
+    _, batches, metadata = build_training_data(cfg, device)
     assert sorted(len(batch["name"]) for batch in batches["B"]) == [1, 2, 2, 2]
     assert {batch["gt"].shape[-2] for batch in batches["B"]} == {64, 72}
-    originals = []
     validation = []
     for rank in range(2):
-        train, val, info = build_training_data(cfg, device, rank=rank, world_size=2)
-        assert info == metadata and train.batch_size == 1
-        originals.extend(next(iter(train))["name"])
-        assert len(val["A"]) == 1 - rank
-        validation.extend(name for batch in val["B"] for name in batch["name"])
-    assert sorted(originals) == sorted(next(iter(full))["name"])
+        _, batches, info = build_training_data(cfg, device, rank=rank, world_size=2)
+        assert info == metadata
+        assert len(batches["A"]) == 1 - rank
+        validation.extend(name for batch in batches["B"] for name in batch["name"])
     assert sorted(validation) == [row["filename"] for row in rows]
-    with pytest.raises(ValueError, match="divisible"):
-        build_training_data(cfg, device, world_size=3)
 
 
-@pytest.mark.parametrize("scale", [2, 4, 8])
-def test_training_data_batches_uint8_crops_before_downsampling(sample_config, scale):
-    """Verify that each low-resolution input comes from its corresponding target crop.
+def test_training_partitions_global_batch_across_ranks(sample_config):
+    """Check that both ranks together consume exactly one global batch.
 
     Args:
-        sample_config (Config): Training recipe with three originals and two benchmarks.
-        scale (int): Upscaling factor under test.
+        sample_config: Three training originals and a global batch of two.
     """
-    cfg = replace(sample_config, model=replace(sample_config.model, scale=scale))
-    train, _, _ = build_training_data(cfg, torch.device("cpu"))
+    device = torch.device("cpu")
+    full, _, _ = build_training_data(sample_config, device)
+    originals = []
+    for rank in range(2):
+        train, _, _ = build_training_data(sample_config, device, rank=rank, world_size=2)
+        assert train.batch_size == 1
+        originals.extend(next(iter(train))["name"])
+    assert sorted(originals) == sorted(next(iter(full))["name"])
+    with pytest.raises(ValueError, match="divisible"):
+        build_training_data(sample_config, device, world_size=3)
+
+
+def test_training_batches_contain_uint8_crops(sample_config):
+    """Keep high-resolution crops in uint8 until the training device receives them.
+
+    Args:
+        sample_config: Training recipe with 96-pixel crops.
+    """
+    train, _, _ = build_training_data(sample_config, torch.device("cpu"))
     batch = next(iter(train))
     assert batch["gt"].shape == (2, 3, 96, 96)
     assert batch["gt"].dtype == torch.uint8 and "lr" not in batch
-    gt = batch["gt"].float().div_(255)
-    lr = bicubic_downsample(gt, scale)
-    assert lr.shape == (2, 3, 96 // scale, 96 // scale)
-    torch.testing.assert_close(lr, torch.stack([bicubic_downsample(image, scale) for image in gt]))
-
-
-def test_training_crop_preserves_original_orientation():
-    """Use a full-size asymmetric crop to detect an unrequested flip or turn."""
-    image = np.arange(96 * 96 * 3, dtype=np.uint8).reshape(96, 96, 3)
-    np.testing.assert_array_equal(random_crop(image, 96, rng=random.Random(0)), image)
-
-
-def test_image_conversion_preserves_padded_pixels_and_rounds_rgb():
-    """Check edge padding, channel order and rounding to 8-bit pixels."""
-    patch = random_crop(np.full((1, 19, 3), [0, 127, 255], np.uint8), 64, rng=random.Random(0))
-    assert patch.dtype == np.uint8
-    rgb = torch.tensor([1.0, 127 / 255, 0.0]).view(3, 1, 1)
-    torch.testing.assert_close(bgr_to_tensor(patch), rgb.expand(3, 64, 64))
-    np.testing.assert_array_equal(tensor_to_bgr(torch.tensor([0.5, 0.2, 0.1]).view(3, 1, 1)), [[[26, 51, 128]]])
-
-
-def test_image_metrics_preserve_per_image_scores_and_negative_ssim():
-    """Distinguish identical and inverted checkerboards in one batch."""
-    tiles = torch.arange(64) // 4
-    gt = ((tiles[:, None] + tiles) % 2).float().expand(2, 3, 64, 64).contiguous()
-    sr = gt.clone()
-    sr[0] = 1 - gt[0]
-    psnr, ssim = compute_psnr_ssim(sr, gt, border=4, y_only=False)
-    assert psnr.tolist() == pytest.approx([0.0, 80.0], abs=1e-4)
-    assert ssim[0] < -0.9 and ssim[1] > 0.99
-
-
-@pytest.mark.parametrize("y_only", [True, False])
-def test_ssim_matches_luminance_term_on_constant_images(y_only):
-    """Check the analytic SSIM of two uniform images across the full intensity range.
-
-    Args:
-        y_only (bool): Whether to quantize BT.601 luminance or the original channels.
-    """
-    levels = torch.arange(1, 256, dtype=torch.float32).view(-1, 1, 1, 1)
-    sr = levels.expand(-1, 3, 16, 16)
-    _, ssim = compute_psnr_ssim(sr / 255, (sr - 1) / 255, border=0, y_only=y_only)
-    x = levels.flatten().double()
-    y = x - 1
-    if y_only:
-        x, y = (torch.round(16 + v * 219 / 255) for v in (x, y))
-    c1 = (0.01 * 255) ** 2
-    expected = (2 * x * y + c1) / (x.square() + y.square() + c1)
-    torch.testing.assert_close(ssim.double(), expected, atol=1e-7, rtol=0)
-
-
-@pytest.mark.parametrize("scale", [2, 4, 8])
-def test_downsampling_clamps_bicubic_overshoot(scale):
-    """Verify that filtering a sharp edge keeps pixel values within [0, 1].
-
-    Args:
-        scale (int): Upscaling factor under test.
-    """
-    image = torch.zeros(3, 96, 96)
-    image[:, :, 48:] = 1.0
-    lr = bicubic_downsample(image, scale)
-    assert lr.min() == 0 and lr.max() == 1
-
-
-@pytest.mark.parametrize("scale", [2, 4, 8])
-def test_downsampling_preserves_linear_interiors(scale):
-    """Check half-pixel alignment independently of the resizing implementation.
-
-    Args:
-        scale (int): Scale factor for the low-resolution ramp.
-    """
-    ramp = torch.linspace(0, 1, 96).view(1, 1, 96).expand(3, 96, 96)
-    result = bicubic_downsample(ramp, scale)
-    expected = (torch.arange(96 // scale) * scale + (scale - 1) / 2) / 95
-    torch.testing.assert_close(result[0, 5, 2:-2], expected[2:-2])
-
-
-def test_psnr_crops_before_luminance_conversion():
-    """Check BT.601 red-channel contribution and border exclusion."""
-    gt = torch.zeros(1, 3, 32, 32)
-    sr = gt.clone()
-    sr[:, 0] = 1
-    sr[:, :, :4] = 1
-    psnr, _ = compute_psnr_ssim(sr, gt, border=4, y_only=True)
-    assert psnr.item() == pytest.approx(-20 * np.log10(65.481 / 255), abs=1e-5)

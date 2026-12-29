@@ -35,14 +35,20 @@ Optional Git hooks are available through `pre-commit install`.
 The [CLI](srgan/cli.py) parses arguments and calls the same Python API used by library callers.
 Follow a training run through these modules to see where each decision belongs.
 
-1. [`train()`](srgan/engine/trainer.py) loads a [validated configuration](srgan/config.py), prepares the
-   datasets and creates a `Trainer`. Keep model and dataset choices in the [YAML recipes](srgan/configs/).
-2. `Trainer.train_batch()` coordinates generator and discriminator updates. Keep network layers in
-   [networks.py](srgan/models/networks.py) and feature extraction in [content_loss.py](srgan/losses/content_loss.py).
+1. [`train()`](srgan/engine/trainer.py) loads a [recipe](srgan/configs/). Each [configuration section](srgan/config.py)
+   validates its own fields. `Config` checks that the crop size and loss weights match the model.
+2. [`training_context()`](srgan/engine/runtime.py) resolves the device, rank and process count once.
+   `Trainer.fit()` runs the epoch loop. Each `train_epoch()` prepares inputs with `bicubic_downsample()`
+   and calls `train_batch()` to update the networks.
 3. Training validation and standalone evaluation share [`evaluate_batches()`](srgan/engine/evaluator.py).
    Change metric calculations in [quality.py](srgan/metrics/quality.py) so both paths report consistent scores.
 4. [checkpoint.py](srgan/utils/checkpoint.py) handles model weights and resumable training state.
+   `TrainingRecords.save_artifacts()` writes best weights and CSV rows after the checkpoint is committed.
    The [engine tests](tests/test_engine.py) compare resumed training with an uninterrupted run.
+
+Keep data loading and partitioning tests in [test_data.py](tests/test_data.py), image transformations in
+[test_image.py](tests/test_image.py) and quality metrics in [test_metrics.py](tests/test_metrics.py).
+Use [test_checkpoint.py](tests/test_checkpoint.py) for serialization and recovery checks.
 
 | Module | Responsibility |
 | --- | --- |

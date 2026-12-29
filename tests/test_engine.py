@@ -102,6 +102,21 @@ def test_training_requires_initial_generator_for_fresh_srgan(sample_config):
         train(cfg, device="cpu", resume="last.pt", initial_weights="generator.pt")
 
 
+@pytest.mark.parametrize("field,value", [("scale", 4), ("channels", 16), ("blocks", 2)])
+def test_initial_weights_require_matching_architecture(sample_config, field, value):
+    """Reject an initial generator whose construction differs from the recipe.
+
+    Args:
+        sample_config: Base recipe matching the saved generator.
+        field: Architecture setting to change.
+        value: Valid but incompatible replacement.
+    """
+    recipe = make_srgan_config(sample_config)
+    changed = replace(recipe.model, **{field: value})
+    with pytest.raises(ValueError, match="architecture"):
+        Trainer(replace(recipe, model=changed), CPU, features=nn.Identity())
+
+
 def test_trainer_counts_only_successful_updates(sample_config, monkeypatch):
     """Verify that a skipped optimizer step leaves update counters and EMA unchanged.
 
@@ -269,7 +284,7 @@ def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
             Trainer(cfg, CPU, Path(tmp_path, "last.pt"), features, metadata={"sha256": digest})
 
 
-def test_checkpoint_selection_tracks_lpips_and_psnr_independently(sample_config, tmp_path, monkeypatch):
+def test_checkpoint_tracks_best_psnr_and_lpips(sample_config, tmp_path, monkeypatch):
     """Verify that LPIPS selection keeps the lowest distance and tracks peak PSNR separately.
 
     Args:
@@ -385,7 +400,7 @@ def test_trainer_exports_ema_generator(sample_config, tmp_path, buffers):
     assert torch.equal(exported["fusion.1.running_mean"], states["generator"]["fusion.1.running_mean"]) != buffers
 
 
-def test_cli_download_does_not_import_training_code():
+def test_cli_import_does_not_load_torch():
     """Verify that importing the CLI leaves PyTorch unloaded."""
     result = check_output([sys.executable, "-c", "import sys; import srgan.cli; print('torch' in sys.modules)"], text=True)
     assert result.strip() == "False"

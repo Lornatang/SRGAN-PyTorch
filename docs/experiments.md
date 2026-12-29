@@ -214,12 +214,14 @@ pending write before saving another epoch and before returning.
 ## Resume
 
 Set `train.epochs` to the desired total, above the number of completed epochs. Replace `RUN` with the
-timestamp. Resuming after an interruption repeats any unfinished epoch. The checkpoint restores the CSV and
+timestamp. A target at or below the completed epoch count leaves all run files unchanged.
+Resuming after an interruption repeats any unfinished epoch. The checkpoint restores the CSV and
 best weights, including a missing or partially written export. TensorBoard tracks training by global batch step
 and validation by epoch in separate timelines. Resume discards stale events beyond the recovery point.
 
-The original recipe, environment and data manifest are preserved. Each launch appends to history.jsonl.
-To extend a finished run, edit a copy of the original recipe and supply its path to the resume command.
+The original recipe, environment and data manifest are preserved. Each accepted launch appends to `history.jsonl`.
+The example below resumes an interrupted run. To extend a finished run, increase `train.epochs` in a copy
+of the original recipe and pass that copy to `--config` instead.
 
 ```shell
 srgan train --config results/train/srgan-x4/RUN/config.yaml --resume results/train/srgan-x4/RUN/last.pt

@@ -19,6 +19,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from srgan import train
 from srgan.engine.runtime import TrainingContext
 from srgan.engine.trainer import Trainer
 from srgan.models.networks import Discriminator, Generator
@@ -80,15 +81,27 @@ def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
     assert restored.progress.best_psnr == restored.records.rows[0]["psnr"] == 31.0
     assert random.random() == sample[0]
     torch.testing.assert_close(torch.rand(2), sample[1])
+
+
+def test_checkpoint_rejects_inconsistent_history(sample_config, tmp_path):
+    """Reject inconsistent epoch records before restoring model parameters.
+
+    Args:
+        sample_config: One-epoch training recipe.
+        tmp_path: Temporary directory for a completed run.
+    """
+    path = Path(train(sample_config, output=tmp_path, device="cpu"), "last.pt")
+    snapshot = torch.load(path, weights_only=True)
+    settings = snapshot["settings"]
+    components = Trainer(sample_config, TrainingContext(torch.device("cpu"))).components
     for change in ({"world_size": 2}, {"device_type": "cuda"}):
         with pytest.raises(ValueError, match="configuration"):
-            load_checkpoint(path, trainer.components, trainer.settings | change, rank=0)
+            load_checkpoint(path, components, settings | change, rank=0)
 
-    snapshot = torch.load(path, weights_only=True)
     for change in ({"rows": []}, {"rows": snapshot["rows"] * 2}, {"best": {}}):
         torch.save(snapshot | change, path)
         with pytest.raises(ValueError, match="configuration"):
-            load_checkpoint(path, trainer.components, trainer.settings, rank=0)
+            load_checkpoint(path, components, settings, rank=0)
 
 
 def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):
