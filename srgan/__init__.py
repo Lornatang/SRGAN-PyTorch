@@ -14,7 +14,6 @@
 from importlib import import_module
 from typing import Any
 
-__all__ = ["Config", "load_config", "train", "evaluate", "Predictor"]
 _EXPORTS = {
     "Config": "config",
     "load_config": "config",
@@ -22,6 +21,7 @@ _EXPORTS = {
     "evaluate": "engine.evaluator",
     "Predictor": "engine.predictor",
 }
+__all__ = list(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:

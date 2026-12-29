@@ -18,8 +18,8 @@ import pytest
 import torch
 
 from srgan import evaluate
-from srgan.download import download_weights
 from srgan.utils.checkpoint import load_weights
+from srgan.utils.files import download_weights
 
 pytestmark = pytest.mark.skipif(os.environ.get("SRGAN_RELEASE_TESTS") != "1", reason="Set SRGAN_RELEASE_TESTS=1 for real weights and benchmarks")
 

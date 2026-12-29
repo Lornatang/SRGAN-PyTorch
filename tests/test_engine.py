@@ -15,6 +15,7 @@ import csv
 import json
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 from subprocess import check_output
@@ -30,7 +31,7 @@ from torch import nn
 from srgan import Predictor, evaluate, load_config, train
 from srgan.config import LossConfig
 from srgan.engine.trainer import Trainer
-from srgan.models import Generator
+from srgan.models.networks import Generator
 from srgan.utils.checkpoint import load_weights, save_weights
 from srgan.utils.image import to_bgr, to_tensor
 
@@ -168,7 +169,8 @@ def test_feature_extractor_and_snapshot_cannot_change_on_resume(recipe, tmp_path
     """
     cfg = gan(recipe, content=1)
     trainer = Trainer(cfg, CPU, features=nn.AvgPool2d(2), metadata={"sha256": "abc"})
-    trainer._save_epoch(tmp_path, {"psnr": 25, "ssim": 0.8})
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        trainer._save_epoch(tmp_path, {"psnr": 25, "ssim": 0.8}, executor).result()
     for features, digest in [(nn.Identity(), "abc"), (nn.AvgPool2d(2), "different")]:
         with pytest.raises(ValueError, match="configuration"):
             Trainer(cfg, CPU, Path(tmp_path, "last.pt"), features, metadata={"sha256": digest})
@@ -185,10 +187,11 @@ def test_lpips_selects_lower_independently_of_psnr(recipe, tmp_path, monkeypatch
     monkeypatch.setattr("srgan.engine.trainer.load_lpips", lambda device: nn.Identity())
     cfg = replace(recipe, evaluation=replace(recipe.evaluation, selection_metric="lpips"))
     trainer = Trainer(cfg, CPU)
-    for i, (psnr, distance) in enumerate([(25, 0.3), (27, 0.4), (23, 0.2)]):
-        with torch.no_grad():
-            trainer.exported.output.bias.fill_(i)
-        trainer._save_epoch(tmp_path, {"psnr": psnr, "ssim": 0.8, "lpips": distance})
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        for i, (psnr, distance) in enumerate([(25, 0.3), (27, 0.4), (23, 0.2)]):
+            with torch.no_grad():
+                trainer.exported.output.bias.fill_(i)
+            trainer._save_epoch(tmp_path, {"psnr": psnr, "ssim": 0.8, "lpips": distance}, executor).result()
     for name, value in (("best", 2), ("best_psnr", 1), ("best_lpips", 2)):
         assert load_weights(Path(tmp_path, f"{name}.pt")).output.bias.eq(value).all()
 

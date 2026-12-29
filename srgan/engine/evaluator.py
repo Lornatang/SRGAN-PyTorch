@@ -11,10 +11,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 from statistics import fmean
-from typing import TypedDict
 
 import torch
 import torch.distributed as dist
@@ -22,30 +22,18 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from srgan.config import PRETRAINED_DIR, Config, Source, load_config
-from srgan.data import PairedDataset
-from srgan.metrics import image_quality, load_lpips
+from srgan.data.dataset import PairedDataset
+from srgan.metrics.quality import Evaluation, image_quality, load_lpips
 from srgan.utils.checkpoint import load_weights
 from srgan.utils.image import to_bgr, write_image
-from srgan.utils.runtime import resolve_device
 
-
-class Evaluation(TypedDict):
-    """Report image counts and quality metrics for one generator.
-
-    Attributes:
-        datasets (dict[str, dict[str, float]]): Sample count and per-image score
-            averages keyed by dataset name.
-        mean (dict[str, float]): Equally weighted dataset means for each quality metric.
-    """
-
-    datasets: dict[str, dict[str, float]]
-    mean: dict[str, float]
+from .runtime import resolve_device
 
 
 @torch.inference_mode()
 def score(
     model: nn.Module,
-    loaders: dict[str, DataLoader],
+    loaders: Mapping[str, Iterable[dict]],
     config: Config,
     device: torch.device,
     output: Path | None = None,
@@ -59,7 +47,7 @@ def score(
 
     Args:
         model (nn.Module): Generator on the evaluation device.
-        loaders (dict[str, DataLoader]): Named loaders yielding LR, GT and filename batches.
+        loaders (Mapping[str, Iterable[dict]]): Named batches of LR inputs, GT targets and filenames.
         config (Config): Recipe specifying the border crop and luminance policy.
         device (torch.device): Device for the image batches and score accumulators.
         output (Path | None, optional): Parent directory for per-dataset predictions.

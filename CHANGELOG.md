@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Moved implementations to named modules and removed forwarding imports from subpackages. The top-level Python API and CLI remain available.
+- Unified Parquet schema checks and cached complete validation batches. Training checkpoints always use the asynchronous v3 writer.
 - Standardized on numbered Parquet shards in each snapshot's `data/` directory and removed the fixed ImageNet row count.
 - Batched bicubic downsampling on the training device and cached equal-size validation pairs on the CPU.
 - Enabled CUDA mixed precision, fused Adam, cuDNN tuning and compilation on supported devices. Removed training performance switches.

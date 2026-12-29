@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 
 from .config import PRETRAINED_DIR
-from .download import CHECKSUMS, download_weights
+from .utils.files import CHECKSUMS, download_weights
 
 
 def main(argv: list[str] | None = None) -> None:

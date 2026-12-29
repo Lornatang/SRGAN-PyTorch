@@ -30,43 +30,15 @@ from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 from torch.utils.data import DataLoader, DistributedSampler
 
 from srgan.config import TRAIN_DIR, Config, load_config
-from srgan.data import TrainingDataset, training_loaders
-from srgan.data.transforms import downsample
-from srgan.losses import ContentLoss
-from srgan.metrics import load_lpips
-from srgan.models import Discriminator, Generator
-from srgan.utils.checkpoint import Progress, feature_identity, load_weights, restore_checkpoint, save_checkpoint, save_weights
-from srgan.utils.runtime import training_device
+from srgan.data.dataset import TrainingDataset, training_loaders
+from srgan.losses.content_loss import ContentLoss
+from srgan.metrics.quality import load_lpips
+from srgan.models.networks import Discriminator, Generator
+from srgan.utils.checkpoint import Progress, load_weights, restore_checkpoint, save_checkpoint, save_weights
+from srgan.utils.image import downsample
 
 from .evaluator import score
-from .experiment import record_epoch, record_run
-
-
-class _DiscriminatorLoss(nn.Module):
-    """Run both discriminator passes inside one distributed forward call."""
-
-    def __init__(self, discriminator: Discriminator):
-        """Use the same discriminator for real and generated batches.
-
-        Args:
-            discriminator (Discriminator): Trainable classifier shared with the generator objective.
-        """
-        super().__init__()
-        self.discriminator = discriminator
-
-    def forward(self, gt: torch.Tensor, sr: torch.Tensor) -> torch.Tensor:
-        """Compute the adversarial classification loss with separate BatchNorm statistics.
-
-        Args:
-            gt (torch.Tensor): Real RGB patches.
-            sr (torch.Tensor): Detached reconstructions of the same shape.
-
-        Returns:
-            torch.Tensor: Sum of real and generated binary cross-entropy losses.
-        """
-        real = self.discriminator(gt)
-        fake = self.discriminator(sr)
-        return F.binary_cross_entropy_with_logits(real, torch.ones_like(real)) + F.binary_cross_entropy_with_logits(fake, torch.zeros_like(fake))
+from .runtime import record_epoch, record_run, training_device
 
 
 class Trainer:
@@ -76,6 +48,7 @@ class Trainer:
         config (Config): Validated recipe for this run.
         device (torch.device): Device holding the networks and input batches.
         generator (Generator): Live network updated by the generator optimizer.
+        exported (Generator): Averaged or live generator used for validation and export.
         discriminator (Discriminator | None): Classifier used by the adversarial loss.
         content (ContentLoss | None): Frozen extractor and feature loss, when enabled.
         ema (AveragedModel | None): Smoothed generator used for validation and export.
@@ -110,14 +83,19 @@ class Trainer:
         self.stepped: set[Optimizer] = set()
         self.components: dict[str, nn.Module | Optimizer | MultiStepLR | torch.amp.GradScaler] = {"scaler": self.scaler}
         self.schedulers: list[MultiStepLR] = []
-        self.generator = Generator(model.scale, model.channels, model.blocks)
         if model.initial_weights and not resume:
-            self.generator.load_state_dict(load_weights(Path(model.initial_weights)).state_dict())
+            self.generator = cast(Generator, load_weights(Path(model.initial_weights)))
+            if self.generator.architecture != {"scale": model.scale, "channels": model.channels, "blocks": model.blocks}:
+                raise ValueError("Initial generator architecture does not match the recipe")
+            self.generator.train()
+        else:
+            self.generator = Generator(model.scale, model.channels, model.blocks)
         self.g_optimizer, self.g_forward = self._register("generator", self.generator)
         self.ema = None
         if training.ema_decay is not None:
             self.ema = AveragedModel(self.generator, multi_avg_fn=get_ema_multi_avg_fn(training.ema_decay), use_buffers=training.ema_buffers)
             self.components["ema"] = self.ema
+        self.exported = self.generator if self.ema is None else cast(Generator, self.ema.module)
         self.discriminator = None
         self.d_optimizer: Adam | None = None
         self.d_forward: nn.Module | None = None
@@ -127,19 +105,14 @@ class Trainer:
         self.settings = {**config.resume_settings(), "dataset": metadata, "world_size": self.world_size, "device_type": device.type}
         self.content = None
         if config.loss.content:
-            self.settings["features"] = feature_identity(features) if features is not None else "vgg19.IMAGENET1K_V1.conv5_4"
             self.content = ContentLoss(features).to(device)
+            self.settings["features"] = self.content.identity
             if self.cuda:
                 self.content.features.to(memory_format=torch.channels_last)
             if self.compiled:
                 self.content.compile()
         self.perceptual = load_lpips(device) if config.evaluation.selection_metric == "lpips" else None
         self.progress = restore_checkpoint(resume, self.components, self.settings) if resume else Progress()
-
-    @property
-    def exported(self) -> Generator:
-        """The EMA generator when enabled, otherwise the live generator."""
-        return self.generator if self.ema is None else cast(Generator, self.ema.module)
 
     def _register(self, name: str, model: Generator | Discriminator) -> tuple[Adam, nn.Module]:
         """Prepare a trainable network and register its checkpoint state.
@@ -156,9 +129,7 @@ class Trainer:
         if self.cuda:
             model.to(memory_format=torch.channels_last)
         # Validation, EMA and portable weights always use the unwrapped model.
-        forward: nn.Module = _DiscriminatorLoss(cast(Discriminator, model)) if name == "discriminator" else model
-        if self.compiled:
-            forward = cast(nn.Module, torch.compile(forward))
+        forward = cast(nn.Module, torch.compile(model)) if self.compiled else model
         if self.world_size > 1:
             devices = [torch.cuda.current_device()] if self.cuda else None
             forward = DistributedDataParallel(forward, device_ids=devices, gradient_as_bucket_view=True)
@@ -190,26 +161,20 @@ class Trainer:
         """
         self.scaler.update()
         self.progress.step += 1
-        steps: dict[Adam, torch.Tensor] = {}
-        for optimizer in (self.g_optimizer, self.d_optimizer):
-            if optimizer is not None and optimizer.state:
-                first = optimizer.param_groups[0]["params"][0]
-                steps[optimizer] = optimizer.state[first]["step"]
-        if not steps:
+        optimizers = [opt for opt in (self.g_optimizer, self.d_optimizer) if opt is not None and opt.state]
+        if not optimizers:
             return
-        counts = torch.stack(list(steps.values())).tolist()
-        for active, count in zip(steps, counts, strict=True):
-            if active is self.g_optimizer:
-                if count <= self.progress.generator_updates:
-                    continue
+        counts = torch.stack([next(iter(opt.state.values()))["step"] for opt in optimizers]).tolist()
+        for optimizer, count in zip(optimizers, counts, strict=True):
+            if optimizer is self.g_optimizer and count > self.progress.generator_updates:
                 self.progress.generator_updates = int(count)
                 if self.ema is not None:
                     self.ema.update_parameters(self.generator)
-            else:
-                if count <= self.progress.discriminator_updates:
-                    continue
+            elif optimizer is self.d_optimizer and count > self.progress.discriminator_updates:
                 self.progress.discriminator_updates = int(count)
-            self.stepped.add(active)
+            else:
+                continue
+            self.stepped.add(optimizer)
 
     def train_step(self, lr: torch.Tensor, gt: torch.Tensor) -> dict[str, torch.Tensor]:
         """Optimize the active losses and update the gradient scaler once per batch.
@@ -237,56 +202,54 @@ class Trainer:
                 losses["pixel"] = weights.pixel * F.mse_loss(sr, gt)
             if self.content is not None or discriminator is not None:
                 sr = sr.clamp(0, 1)
-                if self.content is not None:
-                    losses["content"] = weights.content * self.content(sr, gt)
-                if discriminator is not None:
-                    # Freeze both parameters and BatchNorm statistics for the generator update.
-                    discriminator.eval().requires_grad_(False)
-                    logits = discriminator(sr)
-                    losses["adversarial"] = weights.adversarial * F.binary_cross_entropy_with_logits(logits, torch.ones_like(logits))
-                losses["generator"] = torch.stack(list(losses.values())).sum()
-            else:
-                losses["generator"] = losses["pixel"]
+            if self.content is not None:
+                losses["content"] = weights.content * self.content(sr, gt)
+            if discriminator is not None:
+                # Freeze both parameters and BatchNorm statistics for the generator update.
+                discriminator.eval().requires_grad_(False)
+                logits = discriminator(sr)
+                losses["adversarial"] = weights.adversarial * F.binary_cross_entropy_with_logits(logits, torch.ones_like(logits))
+            losses["generator"] = next(iter(losses.values())) if len(losses) == 1 else torch.stack(list(losses.values())).sum()
         self.optimize(losses["generator"], self.g_optimizer)
 
         if discriminator is not None:
             assert self.d_optimizer is not None and self.d_forward is not None
             discriminator.train().requires_grad_(True)
             with torch.autocast(self.device.type, enabled=self.cuda):
-                losses["discriminator"] = self.d_forward(gt, sr.detach())
+                real, fake = self.d_forward(gt, sr.detach()).chunk(2)
+                real_loss = F.binary_cross_entropy_with_logits(real, torch.ones_like(real))
+                fake_loss = F.binary_cross_entropy_with_logits(fake, torch.zeros_like(fake))
+                losses["discriminator"] = real_loss + fake_loss
             self.optimize(losses["discriminator"], self.d_optimizer)
 
         self._finish_batch()
         return {name: value.detach() for name, value in losses.items()}
 
-    def _save_epoch(self, run: Path, metrics: dict[str, float], executor: ThreadPoolExecutor | None = None) -> Future[None] | None:
+    def _save_epoch(self, run: Path, metrics: dict[str, float], executor: ThreadPoolExecutor) -> Future[None] | None:
         """Record common validation results and publish the epoch's artifacts.
 
         Args:
             run (Path): Experiment directory for portable weights and the full checkpoint.
             metrics (dict[str, float]): Mean PSNR, SSIM and optionally LPIPS on the holdout.
-            executor (ThreadPoolExecutor | None, optional): Single background checkpoint writer.
+            executor (ThreadPoolExecutor): Single background checkpoint writer.
 
         Returns:
-            Future[None] | None: Write to await before saving another epoch, if asynchronous.
+            Future[None] | None: Write to await on rank zero before saving another epoch.
         """
-        improved_lpips = metrics.get("lpips", float("inf")) < self.progress.best_lpips
-        improved_psnr = self.progress.record(**metrics)
-        improved = {"psnr": improved_psnr, "lpips": improved_lpips}
-        if self.primary:
-            paths = [Path(run, f"best_{name}.pt") for name, better in improved.items() if better]
-            if improved[self.config.evaluation.selection_metric]:
+        improved = self.progress.record(**metrics)
+        if self.primary and improved:
+            paths = [Path(run, f"best_{name}.pt") for name in improved]
+            if self.config.evaluation.selection_metric in improved:
                 paths.append(Path(run, "best.pt"))
-            if paths:
-                save_weights(paths[0], self.exported, copies=tuple(paths[1:]))
+            save_weights(paths[0], self.exported, copies=tuple(paths[1:]))
         return save_checkpoint(Path(run, "last.pt"), self.progress, self.components, self.settings, executor=executor)
 
-    def fit(self, training: DataLoader, validation: DataLoader, run: Path) -> None:
+    def fit(self, training: DataLoader, validation: list[dict], run: Path) -> None:
         """Train through the target epoch and export the final networks.
 
         Args:
             training (DataLoader): Shuffled uint8 RGB target patches.
-            validation (DataLoader): Size-bucketed cached pairs from the local holdout shard.
+            validation (list[dict]): Cached batches from this rank's holdout partition.
             run (Path): Directory for logs, checkpoints and exported networks.
 
         Raises:
@@ -297,12 +260,11 @@ class Trainer:
             if self.cuda:
                 stack.callback(setattr, torch.backends.cudnn, "benchmark", torch.backends.cudnn.benchmark)
             writer = None
-            executor = None
+            executor = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="srgan-save"))
             if self.primary:
                 from torch.utils.tensorboard import SummaryWriter
 
                 writer = stack.enter_context(SummaryWriter(str(Path(run, "tensorboard"))))
-                executor = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="srgan-save"))
             pending = None
             while self.progress.epoch < cfg.epochs:
                 epoch = self.progress.epoch

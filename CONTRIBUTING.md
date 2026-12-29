@@ -25,12 +25,18 @@ Optional Git hooks are available through `pre-commit install`.
 | --- | --- |
 | `srgan/cli.py` | Command arguments and calls to the Python API |
 | `srgan/config.py` | Recipe defaults and validation |
-| `srgan/data/` | Parquet snapshots, dataset partitions, paired samples, loaders, crops and bicubic downsampling |
-| `srgan/models/` | Residual blocks, generator and discriminator |
-| `srgan/losses/`, `srgan/metrics/` | Feature loss and image quality metrics |
-| `srgan/engine/` | Shared training step, validation, benchmark evaluation, prediction and experiment records |
-| `srgan/utils/` | Checkpoints, image conversion, file writes and device selection |
-| `srgan/download.py` | Release downloads and checksum verification |
+| `srgan/data/dataset.py` | Parquet schema checks, partitions, patch sampling and validation batches |
+| `srgan/models/networks.py` | Residual blocks, generator and discriminator |
+| `srgan/losses/content_loss.py` | Frozen feature extraction and content loss |
+| `srgan/metrics/quality.py` | PSNR, SSIM, LPIPS and the evaluation result structure |
+| `srgan/engine/` | Training, evaluation, prediction, device selection and experiment records |
+| `srgan/utils/checkpoint.py` | Portable weights, training state and asynchronous checkpoint writes |
+| `srgan/utils/files.py` | Atomic file writes, release downloads and checksum verification |
+| `srgan/utils/image.py` | Image conversion, cropping, augmentation, bicubic downsampling and image writes |
+
+Keep implementations in named modules. Import internal symbols directly from their defining modules.
+The root `srgan/__init__.py` exposes the public API lazily so downloading weights does not import PyTorch.
+Setuptools discovers the subdirectories as implicit namespace packages.
 
 Group related code by responsibility within these packages. Reuse common operations and avoid single-use forwarding functions.
 Use `import torch` and write `torch.Tensor` in type hints and docstrings. Import `nn` with `from torch import nn` when needed.

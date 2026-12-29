@@ -21,7 +21,8 @@ from torch.nn.utils.fusion import fuse_conv_bn_eval
 
 from srgan.utils.checkpoint import load_weights
 from srgan.utils.image import to_bgr, to_tensor, write_image
-from srgan.utils.runtime import resolve_device
+
+from .runtime import resolve_device
 
 IMAGE_SUFFIXES = {".bmp", ".png", ".jpeg", ".jpg", ".tiff", ".tif", ".webp", ".ppm", ".pgm", ".jp2"}
 

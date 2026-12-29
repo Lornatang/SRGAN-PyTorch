@@ -11,7 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import hashlib
 import random
 from concurrent.futures import Executor, Future
 from copy import copy
@@ -22,11 +21,14 @@ from typing import Any
 
 import torch
 import torch.distributed as dist
-from torch import nn
 
-from srgan.models import Discriminator, Generator
+from srgan.models.networks import Discriminator, Generator
 
 from .files import atomic_output
+
+WEIGHTS_FORMAT = "srgan.weights.v1"
+TRAINING_FORMAT = "srgan.training.v3"
+MODELS: dict[str, type[Generator] | type[Discriminator]] = {"generator": Generator, "discriminator": Discriminator}
 
 
 @dataclass
@@ -57,7 +59,7 @@ class Progress:
     best_psnr: float = float("-inf")
     best_ssim: float = float("-inf")
 
-    def record(self, psnr: float, ssim: float, lpips: float | None = None) -> bool:
+    def record(self, psnr: float, ssim: float, lpips: float | None = None) -> list[str]:
         """Complete an epoch and update each metric's best score independently.
 
         Args:
@@ -66,32 +68,19 @@ class Progress:
             lpips (float | None, optional): Mean validation LPIPS, or None to skip it.
 
         Returns:
-            bool: True if PSNR strictly exceeded its previous best.
+            list[str]: Selection metrics whose best weights should be updated.
         """
-        improved = psnr > self.best_psnr
         self.epoch += 1
         self.psnr, self.ssim, self.lpips = psnr, ssim, lpips
-        self.best_psnr = max(psnr, self.best_psnr)
         self.best_ssim = max(ssim, self.best_ssim)
-        if lpips is not None:
-            self.best_lpips = min(lpips, self.best_lpips)
+        improved = []
+        if psnr > self.best_psnr:
+            self.best_psnr = psnr
+            improved.append("psnr")
+        if lpips is not None and lpips < self.best_lpips:
+            self.best_lpips = lpips
+            improved.append("lpips")
         return improved
-
-
-def feature_identity(features: nn.Module) -> str:
-    """Fingerprint the frozen feature extractor for resume checks.
-
-    Args:
-        features (nn.Module): Feature extractor used to compute content loss.
-
-    Returns:
-        str: SHA-256 digest of the module representation and named state tensors in hexadecimal.
-    """
-    digest = hashlib.sha256(repr(features).encode())
-    for name, value in features.state_dict().items():
-        digest.update(f"{name} {value.dtype} {value.shape}".encode())
-        digest.update(value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
-    return digest.hexdigest()
 
 
 def _save(path: Path, payload: dict) -> None:
@@ -114,7 +103,7 @@ def save_weights(path: Path, model: Generator | Discriminator, *, copies: tuple[
         copies (tuple[Path, ...], optional): Additional names for the same serialized weights.
     """
     kind = "generator" if isinstance(model, Generator) else "discriminator"
-    _save(path, {"format": "srgan.weights.v1", "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()})
+    _save(path, {"format": WEIGHTS_FORMAT, "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()})
     for destination in copies:
         with atomic_output(destination) as temporary:
             copyfile(path, temporary)
@@ -134,10 +123,9 @@ def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminat
         ValueError: If the file format or saved network role does not match the request.
     """
     data = torch.load(path, map_location="cpu", weights_only=True)
-    if data.get("format") != "srgan.weights.v1" or data.get("kind") != kind:
+    if kind not in MODELS or data.get("format") != WEIGHTS_FORMAT or data.get("kind") != kind:
         raise ValueError(f"Expected {kind} weights at {path}, got {data.get('kind')}")
-    factory = Generator if kind == "generator" else Discriminator
-    model = factory(**data["architecture"])
+    model = MODELS[kind](**data["architecture"])
     model.load_state_dict(data["parameters"])
     return model.eval()
 
@@ -163,7 +151,7 @@ def _cpu_snapshot(value: Any) -> Any:
     return value
 
 
-def save_checkpoint(path: Path, progress: Progress, components: dict, settings: dict, *, executor: Executor | None = None) -> Future[None] | None:
+def save_checkpoint(path: Path, progress: Progress, components: dict, settings: dict, *, executor: Executor) -> Future[None] | None:
     """Collect random streams and publish one consistent epoch snapshot on rank zero.
 
     Args:
@@ -171,15 +159,14 @@ def save_checkpoint(path: Path, progress: Progress, components: dict, settings: 
         progress (Progress): Epoch, step and validation history.
         components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
         settings (dict): Training settings that must agree on resume.
-        executor (Executor | None, optional): Background writer. Omit for synchronous saves.
+        executor (Executor): Background writer for an independent host snapshot.
 
     Returns:
-        Future[None] | None: Pending write on the primary rank, or None for other ranks
-            and synchronous writes.
+        Future[None] | None: Pending write on the primary rank, or None on other ranks.
     """
-    cuda = settings.get("device_type") == "cuda"
+    cuda = settings["device_type"] == "cuda"
     rng = {"python": random.getstate(), "torch": torch.get_rng_state(), "cuda": torch.cuda.get_rng_state() if cuda else None}
-    world_size = settings.get("world_size", 1)
+    world_size = settings["world_size"]
     streams: list[Any] | None = [rng]
     if world_size > 1:
         streams = [None] * world_size if dist.get_rank() == 0 else None
@@ -187,20 +174,17 @@ def save_checkpoint(path: Path, progress: Progress, components: dict, settings: 
         if streams is None:
             return None
     payload = {
-        "format": "srgan.training.v3",
+        "format": TRAINING_FORMAT,
         "settings": settings,
         "progress": asdict(progress),
         "states": {name: component.state_dict() for name, component in components.items()},
         "rank_rng": streams,
     }
-    if executor is not None:
-        snapshot = _cpu_snapshot(payload)
-        if torch.cuda.is_initialized():
-            # Wait once for all nonblocking tensor copies before the writer reads host memory.
-            torch.cuda.current_stream().synchronize()
-        return executor.submit(_save, path, snapshot)
-    _save(path, payload)
-    return None
+    snapshot = _cpu_snapshot(payload)
+    if cuda:
+        # Wait once for all nonblocking copies before the writer reads host memory.
+        torch.cuda.current_stream().synchronize()
+    return executor.submit(_save, path, snapshot)
 
 
 def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress:
@@ -218,11 +202,16 @@ def restore_checkpoint(path: Path, components: dict, settings: dict) -> Progress
         ValueError: If the checkpoint format, training settings or component names differ.
     """
     data = torch.load(path, map_location="cpu", weights_only=True)
-    if data.get("format") != "srgan.training.v3" or data["settings"] != settings or data["states"].keys() != components.keys():
+    if (
+        data.get("format") != TRAINING_FORMAT
+        or data["settings"] != settings
+        or data["states"].keys() != components.keys()
+        or len(data["rank_rng"]) != settings["world_size"]
+    ):
         raise ValueError(f"Checkpoint does not match the training configuration: {path}")
     for name, component in components.items():
         component.load_state_dict(data["states"][name])
-    rank = dist.get_rank() if settings.get("world_size", 1) > 1 else 0
+    rank = dist.get_rank() if settings["world_size"] > 1 else 0
     rng = data["rank_rng"][rank]
     random.setstate(rng["python"])
     torch.set_rng_state(rng["torch"])

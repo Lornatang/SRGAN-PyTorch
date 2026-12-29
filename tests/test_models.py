@@ -18,8 +18,8 @@ import pytest
 import torch
 from torch import nn
 
-from srgan.losses import ContentLoss
-from srgan.models import Discriminator, Generator
+from srgan.losses.content_loss import ContentLoss
+from srgan.models.networks import Discriminator, Generator
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
@@ -39,8 +39,10 @@ def test_generator_resolution(scale):
 
 def test_discriminator_scores_each_crop():
     """Produce a single logit per 96-pixel training crop."""
-    net = Discriminator(channels=4)
-    assert net(torch.rand(2, 3, 96, 96)).shape == (2, 1)
+    net = Discriminator(channels=4).eval()
+    real, fake = torch.rand(2, 3, 96, 96), torch.rand(2, 3, 96, 96)
+    assert net(real).shape == (2, 1)
+    torch.testing.assert_close(net(real, fake), torch.cat((net(real), net(fake))))
 
 
 def test_content_loss_backpropagates_only_to_generated_pixels():

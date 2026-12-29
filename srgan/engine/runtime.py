@@ -13,21 +13,78 @@
 # ==============================================================================
 import csv
 import json
+import os
 import platform
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
+from importlib.metadata import version
 from pathlib import Path
 
 import torch
 import torch.distributed as dist
-import torchvision
 import yaml
 
 from srgan.config import Config
+from srgan.metrics.quality import Evaluation
 from srgan.utils.checkpoint import Progress
 
-from .evaluator import Evaluation
+
+def resolve_device(name: str) -> torch.device:
+    """Resolve automatic selection and validate requested hardware.
+
+    Args:
+        name (str): Auto, CPU or a CUDA device string.
+
+    Returns:
+        torch.device: A usable PyTorch device.
+
+    Raises:
+        ValueError: If the requested device type is unsupported or the CUDA device is unavailable.
+    """
+    if name == "auto":
+        name = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(name)
+    if device.type == "cuda":
+        if not torch.cuda.is_available() or (device.index or 0) >= torch.cuda.device_count():
+            raise ValueError(f"CUDA device unavailable: {name}")
+    elif device.type != "cpu":
+        raise ValueError(f"Unsupported device: {name}")
+    return device
+
+
+@contextmanager
+def training_device(name: str) -> Iterator[torch.device]:
+    """Select a local device and own only process groups started here.
+
+    Args:
+        name (str): Requested device. Under torchrun each CUDA process uses LOCAL_RANK.
+
+    Yields:
+        torch.device: Device bound to the current training process.
+
+    Raises:
+        ValueError: If the requested CUDA index conflicts with the local rank.
+    """
+    device = resolve_device(name)
+    initialized = dist.is_initialized()
+    world_size = dist.get_world_size() if initialized else int(os.environ.get("WORLD_SIZE", "1"))
+    if world_size > 1 and device.type == "cuda":
+        local_rank = int(os.environ["LOCAL_RANK"]) if "LOCAL_RANK" in os.environ else torch.cuda.current_device()
+        if device.index is not None and device.index != local_rank:
+            raise ValueError("Use --device cuda with torchrun to select the GPU for each local rank")
+        device = resolve_device(f"cuda:{local_rank}")
+    own_group = world_size > 1 and not initialized
+    context = torch.cuda.device(device) if device.type == "cuda" else nullcontext()
+    with context:
+        if own_group:
+            dist.init_process_group(backend="nccl" if device.type == "cuda" else "gloo")
+        try:
+            yield device
+        finally:
+            if own_group:
+                dist.destroy_process_group()
 
 
 def record_run(run: Path, config: Config, device: torch.device, metadata: dict, backend: str) -> None:
@@ -43,7 +100,7 @@ def record_run(run: Path, config: Config, device: torch.device, metadata: dict, 
     environment = {
         "python": platform.python_version(),
         "torch": str(torch.__version__),
-        "torchvision": str(torchvision.__version__),
+        "torchvision": version("torchvision"),
         "cuda": torch.version.cuda,
         "cudnn": torch.backends.cudnn.version(),
         "device": str(device),

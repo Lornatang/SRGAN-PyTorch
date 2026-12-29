@@ -27,59 +27,26 @@ from huggingface_hub import snapshot_download
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
 from srgan.config import Config, Source
-from srgan.utils.image import to_tensor
-
-from .transforms import crop_patch, downsample
+from srgan.utils.image import crop_patch, downsample, to_tensor
 
 BENCHMARK_SIZES = {"set5": 5, "set14": 14}
 
 
-def _shards(root: Path, split: str) -> list[Path]:
-    """Resolve the Parquet files for one split in shard order.
+class _Snapshot(Dataset):
+    """Read a complete split of numbered Parquet shards into memory-mapped Arrow tables."""
 
-    Args:
-        root (Path): Snapshot directory containing a data subdirectory.
-        split (str): Filename prefix identifying the requested split.
+    columns: tuple[str, ...]
+    indices: list[int]
 
-    Returns:
-        list[Path]: Complete sequence of numbered shards.
-
-    Raises:
-        FileNotFoundError: If no Parquet files match the split.
-        ValueError: If shard indices or totals disagree, or the split is not numbered.
-    """
-    folder = Path(root, "data")
-    if Path(folder, f"{split}.parquet").exists():
-        raise ValueError(f"Expected numbered Parquet shards for {split} in {folder}")
-    paths = sorted(folder.glob(f"{split}-*.parquet"))
-    if not paths:
-        raise FileNotFoundError(f"No Parquet shards for split {split!r} in {folder}")
-    for index, path in enumerate(paths):
-        if path.name != f"{split}-{index:05d}-of-{len(paths):05d}.parquet":
-            raise ValueError(f"Incomplete or inconsistent shard set for {split} at {path}")
-    return paths
-
-
-class Snapshot:
-    """Read embedded images from a memory-mapped Hugging Face dataset.
-
-    Attributes:
-        rows (ArrowDataset): Arrow-backed dataset for the selected split.
-        names (list[str]): Image filenames in the same order as the Arrow rows.
-        metadata (dict): Source, resolved revision, split, shard digests and row count.
-        order (list[int]): Stable row order for splitting training originals, empty for paired data.
-    """
-
-    def __init__(self, source: Source, *, paired: bool):
-        """Resolve a snapshot and validate the columns required by the reader.
+    def __init__(self, source: Source):
+        """Validate the split and select the columns required by its dataset.
 
         Args:
-            source (Source): Hub repository or local directory and the split to load.
-            paired (bool): Require benchmark pairs when true and training originals otherwise.
+            source (Source): Hub repository or local snapshot and split.
 
         Raises:
-            FileNotFoundError: If a local snapshot or the requested split is missing.
-            ValueError: If the source, shard layout, schema or filenames are invalid.
+            FileNotFoundError: If the snapshot or the requested split is missing.
+            ValueError: If the shard sequence, schema or filenames are invalid.
         """
         root = Path(source.dataset)
         revision = None
@@ -97,32 +64,40 @@ class Snapshot:
             revision = root.name
         elif source.revision is not None:
             raise ValueError("Omit revision for local snapshots")
-        paths = _shards(root, source.split)
-        images = ["lr", "gt"] if paired else ["image"]
-        required = ["filename", *images] + (["scale", "degradation"] if paired else [])
+        folder = Path(root, "data")
+        paths = sorted(folder.glob(f"{source.split}-*.parquet"))
+        if not paths:
+            raise FileNotFoundError(f"No numbered Parquet shards for split {source.split!r} in {folder}")
+        required = set(self.columns)
+        images = required.intersection({"image", "lr", "gt"})
         digests = {}
-        for path in paths:
+        for index, path in enumerate(paths):
+            if path.name != f"{source.split}-{index:05d}-of-{len(paths):05d}.parquet":
+                raise ValueError(f"Incomplete or inconsistent shard set for {source.split} at {path}")
             schema = pq.read_schema(path)
-            if missing := set(required).difference(schema.names):
+            if missing := required.difference(schema.names):
                 raise ValueError(f"{path} missing columns: {sorted(missing)}")
             for name in images:
                 image = schema.field(name).type
                 if not pa.types.is_struct(image) or image.get_field_index("bytes") < 0:
                     raise ValueError(f"Expected embedded {name}.bytes in {path}")
-            if paired and not pa.types.is_integer(schema.field("scale").type):
+            if "scale" in required and not pa.types.is_integer(schema.field("scale").type):
                 raise ValueError(f"Expected integer scale in {path}")
             with path.open("rb") as handle:
                 digests[path.name] = hashlib.file_digest(handle, "sha256").hexdigest()
-        self.rows = ArrowDataset.from_parquet([str(p) for p in paths], split=source.split, columns=required)
+        self.rows = ArrowDataset.from_parquet([str(p) for p in paths], split=source.split, columns=list(self.columns))
         self.names = self.rows.data.column("filename").to_pylist()
         if not self.names or any(not isinstance(n, str) or Path(n).name != n or n in ("", "..") or "\\" in n for n in self.names):
             raise ValueError(f"Invalid or empty filename list in {root}")
-        self.order: list[int] = []
-        if not paired:
-            if len(set(n.casefold() for n in self.names)) != len(self.names):
-                raise ValueError("Duplicate training image name")
-            self.order = sorted(range(len(self.names)), key=lambda i: hashlib.sha256(self.names[i].encode()).digest())
         self.metadata = {"dataset": source.dataset, "revision": revision, "split": source.split, "sha256": digests, "rows": len(self.names)}
+
+    def __len__(self) -> int:
+        """Count the selected rows.
+
+        Returns:
+            int: Number of samples in this partition.
+        """
+        return len(self.indices)
 
     def decode(self, column: str, index: int) -> np.ndarray:
         """Decode one embedded image without extracting a file.
@@ -147,86 +122,54 @@ class Snapshot:
         return image
 
 
-class TrainingDataset(Dataset):
-    """Sample training or validation patches from the same set of originals.
+class TrainingDataset(_Snapshot):
+    """Sample repeatable training patches from originals outside the fixed holdout."""
 
-    Ordering by filename digest keeps the two partitions stable across model
-    scales, training seeds and changes to the order of the Parquet rows.
+    columns = ("filename", "image")
 
-    Attributes:
-        indices (list[int]): Snapshot rows assigned to this partition.
-        snapshot (Snapshot): Full-resolution originals shared by both partitions.
-        scale (int): Factor used to downsample each target.
-        patch_size (int): Target side length for random training crops.
-        validation (bool): Whether to return cached center crops.
-        epoch (torch.Tensor): Epoch counter shared with persistent loader workers.
-    """
-
-    def __init__(self, snapshot: Snapshot, scale: int, patch_size: int, holdout: int, *, validation: bool = False, seed: int = 0):
-        """Select a partition of the source images.
+    def __init__(self, config: Config):
+        """Partition the snapshot by filename digest independently of scale and seed.
 
         Args:
-            snapshot (Snapshot): Original images and their unique filenames.
-            scale (int): Super-resolution factor of 2, 4 or 8.
-            patch_size (int): Side length of a training crop in high-resolution pixels.
-            holdout (int): Number of originals reserved for validation.
-            validation (bool, optional): Select the held-out originals. Defaults to training.
-            seed (int, optional): Base seed for repeatable per-epoch augmentation.
+            config (Config): Training source, partition, patch size and augmentation seed.
 
         Raises:
-            ValueError: If either partition would be empty.
+            ValueError: If filenames repeat or the holdout leaves less than a full batch.
         """
-        order = snapshot.order
-        if not 0 < holdout < len(order):
-            raise ValueError("holdout must leave images for both training and validation")
-        self.indices = order[:holdout] if validation else order[holdout:]
-        self.snapshot, self.scale, self.patch_size = snapshot, scale, patch_size
-        self.validation = validation
-        self.seed = seed
+        data = config.data
+        super().__init__(data.train)
+        if len(set(map(str.casefold, self.names))) != len(self.names):
+            raise ValueError("Duplicate training image name")
+        if len(self.names) - data.holdout < data.batch_size:
+            raise ValueError("Training images must fill at least one batch after reserving holdout")
+        order = sorted(range(len(self.names)), key=lambda i: hashlib.sha256(self.names[i].encode()).digest())
+        self.holdout, self.indices = order[: data.holdout], order[data.holdout :]
+        self.patch_size = data.patch_size
+        self.seed = config.train.seed
         self.epoch = torch.zeros((), dtype=torch.long)
-        self._cache: dict[int, dict] = {}
-
-    def __len__(self) -> int:
-        """Count the originals assigned to this partition.
-
-        Returns:
-            int: Number of available samples.
-        """
-        return len(self.indices)
+        if data.workers:
+            self.epoch.share_memory_()
 
     def __getitem__(self, index: int) -> dict:
-        """Return a training crop or a cached validation pair.
+        """Crop a target independently of worker scheduling and rank assignment.
 
         Args:
-            index (int): Position within the selected partition.
+            index (int): Position within the training partition.
 
         Returns:
-            dict: Training returns an RGB uint8 target for batched downsampling.
-                Validation returns a normalized float32 input and target pair.
+            dict: RGB uint8 target and filename for batched downsampling.
         """
         row = self.indices[index]
-        if row in self._cache:
-            return self._cache[row]
-        image = self.snapshot.decode("image", row)
-        name = self.snapshot.names[row]
-        if not self.validation:
-            # Augmentation is independent of worker scheduling and rank assignment.
-            rng = random.Random(f"{self.seed}:{int(self.epoch)}:{name}")
-            patch = crop_patch(image, self.patch_size, rng=rng)
-            return {"gt": to_tensor(patch, normalize=False), "name": name}
-        gt = to_tensor(crop_patch(image))
-        self._cache[row] = {"lr": downsample(gt, self.scale), "gt": gt, "name": name}
-        return self._cache[row]
+        name = self.names[row]
+        rng = random.Random(f"{self.seed}:{int(self.epoch)}:{name}")
+        patch = crop_patch(self.decode("image", row), self.patch_size, rng=rng)
+        return {"gt": to_tensor(patch, normalize=False), "name": name}
 
 
-class PairedDataset(Dataset):
-    """Read stored benchmark pairs at one scale without resampling.
+class PairedDataset(_Snapshot):
+    """Read stored bicubic benchmark pairs at one scale without resampling."""
 
-    Attributes:
-        snapshot (Snapshot): Paired images and benchmark metadata.
-        scale (int): Expected ratio between target and input dimensions.
-        indices (list[int]): Snapshot rows matching the requested scale.
-    """
+    columns = ("filename", "lr", "gt", "scale", "degradation")
 
     def __init__(self, source: Source, scale: int):
         """Select and validate the benchmark rows for one scale.
@@ -239,9 +182,9 @@ class PairedDataset(Dataset):
             ValueError: If the selection is empty, the Set5 or Set14 count is incorrect,
                 a filename repeats or the degradation differs from bicubic.
         """
-        self.snapshot = Snapshot(source, paired=True)
+        super().__init__(source)
         self.scale = scale
-        rows = self.snapshot.rows.data
+        rows = self.rows.data
         factors = rows.column("scale").to_pylist()
         methods = rows.column("degradation").to_pylist()
         self.indices = [i for i, factor in enumerate(factors) if factor == scale]
@@ -250,16 +193,8 @@ class PairedDataset(Dataset):
             raise ValueError(f"{source.name} x{scale} expected {expected or 'at least one'} pairs, found {len(self.indices)}")
         if any(methods[i] != "bicubic" for i in self.indices):
             raise ValueError(f"{source.name} x{scale} requires bicubic degradation")
-        if len({self.snapshot.names[i].casefold() for i in self.indices}) != len(self.indices):
+        if len({self.names[i].casefold() for i in self.indices}) != len(self.indices):
             raise ValueError(f"Duplicate filename in {source.name} x{scale}")
-
-    def __len__(self) -> int:
-        """Count the pairs at the requested scale.
-
-        Returns:
-            int: Number of selected benchmark rows.
-        """
-        return len(self.indices)
 
     def __getitem__(self, index: int) -> dict:
         """Decode a stored pair and check its spatial dimensions.
@@ -275,8 +210,8 @@ class PairedDataset(Dataset):
             ValueError: If decoding fails or either target dimension has the wrong scale.
         """
         row = self.indices[index]
-        name = self.snapshot.names[row]
-        lr, gt = (to_tensor(self.snapshot.decode(side, row)) for side in ("lr", "gt"))
+        name = self.names[row]
+        lr, gt = (to_tensor(self.decode(side, row)) for side in ("lr", "gt"))
         if gt.shape[-2:] != tuple(side * self.scale for side in lr.shape[-2:]):
             raise ValueError(f"Image size mismatch at scale {self.scale}: {name}")
         return {"lr": lr, "gt": gt, "name": name}
@@ -292,8 +227,8 @@ def _init_worker(worker_id: int) -> None:
     torch.set_num_threads(1)
 
 
-def training_loaders(config: Config, device: torch.device, *, rank: int = 0, world_size: int = 1) -> tuple[DataLoader, DataLoader, dict]:
-    """Build a sharded training loader and a size-bucketed holdout loader.
+def training_loaders(config: Config, device: torch.device, *, rank: int = 0, world_size: int = 1) -> tuple[DataLoader, list[dict], dict]:
+    """Build a sharded training loader and cache validation batches by size.
 
     Args:
         config (Config): Recipe defining the input snapshot, holdout and global batch size.
@@ -302,7 +237,7 @@ def training_loaders(config: Config, device: torch.device, *, rank: int = 0, wor
         world_size (int, optional): Number of processes sharing a global batch.
 
     Returns:
-        tuple[DataLoader, DataLoader, dict]: Training and validation loaders plus
+        tuple[DataLoader, list[dict], dict]: Training loader, cached holdout batches and
             identical dataset metadata on every rank.
 
     Raises:
@@ -311,16 +246,8 @@ def training_loaders(config: Config, device: torch.device, *, rank: int = 0, wor
     data = config.data
     if not 0 <= rank < world_size or data.batch_size % world_size:
         raise ValueError("Use a valid rank and a global batch_size divisible by world_size")
-    snapshot = Snapshot(data.train, paired=False)
-    args = (snapshot, config.model.scale, data.patch_size, data.holdout)
-    train_data = TrainingDataset(*args, seed=config.train.seed)
-    validation = TrainingDataset(*args, validation=True)
-    if len(train_data) < data.batch_size:
-        raise ValueError("Training images must fill at least one batch after reserving holdout")
-
+    train_data = TrainingDataset(config)
     pin = device.type == "cuda"
-    if data.workers:
-        train_data.epoch.share_memory_()
     sampler = DistributedSampler(train_data, world_size, rank, shuffle=True, seed=config.train.seed, drop_last=True)
     training = DataLoader(
         train_data,
@@ -336,12 +263,18 @@ def training_loaders(config: Config, device: torch.device, *, rank: int = 0, wor
         worker_init_fn=_init_worker,
     )
 
-    # Never pad the holdout with duplicates. A rank may have no validation images.
-    groups: dict[int, list[int]] = {}
-    for index in range(rank, len(validation), world_size):
-        side = validation[index]["gt"].size(-1)
-        groups.setdefault(side, []).append(index)
-    batches = [list(batch) for group in groups.values() for batch in batched(group, data.validation_batch_size)]
-    holdout = DataLoader(validation, batch_sampler=batches, pin_memory=pin, generator=torch.Generator())
-    metadata = {**snapshot.metadata, "training_images": len(train_data), "holdout": [snapshot.names[i] for i in validation.indices]}
-    return training, holdout, metadata
+    # Cache only this rank's pairs. Do not pad the holdout to equalize ranks.
+    groups: dict[int, list[tuple[str, torch.Tensor]]] = {}
+    for row in train_data.holdout[rank::world_size]:
+        gt = to_tensor(crop_patch(train_data.decode("image", row)))
+        groups.setdefault(gt.size(-1), []).append((train_data.names[row], gt))
+    holdout = []
+    for group in groups.values():
+        for batch in batched(group, data.validation_batch_size):
+            gt = torch.stack([image for _, image in batch])
+            lr = downsample(gt, config.model.scale)
+            if pin:
+                gt, lr = gt.pin_memory(), lr.pin_memory()
+            holdout.append({"name": [name for name, _ in batch], "gt": gt, "lr": lr})
+    names = [train_data.names[row] for row in train_data.holdout]
+    return training, holdout, {**train_data.metadata, "training_images": len(train_data), "holdout": names}

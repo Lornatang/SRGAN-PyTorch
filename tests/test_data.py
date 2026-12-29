@@ -21,10 +21,9 @@ import torch
 from conftest import cell, pair, write
 
 from srgan.config import Source
-from srgan.data import PairedDataset, Snapshot, training_loaders
-from srgan.data.transforms import crop_patch, downsample
-from srgan.metrics import image_quality
-from srgan.utils.image import to_bgr, to_tensor
+from srgan.data.dataset import PairedDataset, TrainingDataset, training_loaders
+from srgan.metrics.quality import image_quality
+from srgan.utils.image import crop_patch, downsample, to_bgr, to_tensor
 
 
 def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
@@ -43,12 +42,12 @@ def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
     data = PairedDataset(Source("org/example", "test", "v2"), 2)
     fetch.assert_called_once_with("org/example", repo_type="dataset", revision="v2", allow_patterns=["data/test-*.parquet"])
     assert len(data) == 2 and data[1]["name"] == "b.png"
-    assert data.snapshot.metadata["revision"] == tmp_path.name
-    assert len(data.snapshot.metadata["sha256"]) == 2
+    assert data.metadata["revision"] == tmp_path.name
+    assert len(data.metadata["sha256"]) == 2
     assert not list(tmp_path.rglob("*.png"))
 
 
-@pytest.mark.parametrize("file", ["test-00000-of-00002.parquet", "test-00001-of-00001.parquet", "test-bad.parquet", "test.parquet"])
+@pytest.mark.parametrize("file", ["test-00000-of-00002.parquet", "test-00001-of-00001.parquet", "test-bad.parquet"])
 def test_missing_shards(tmp_path, file):
     """Check that missing or incorrectly numbered shards are rejected.
 
@@ -113,7 +112,7 @@ def test_reject_old_schema_and_wrong_split(tmp_path):
     with pytest.raises(ValueError, match="degradation"):
         PairedDataset(Source(str(tmp_path)), 2)
     with pytest.raises(FileNotFoundError, match="train"):
-        Snapshot(Source(str(tmp_path), "train"), paired=False)
+        PairedDataset(Source(str(tmp_path), "train"), 2)
 
 
 def test_duplicates(tmp_path):
@@ -150,20 +149,24 @@ def test_local_folder_of_images_is_not_a_dataset(tmp_path):
         PairedDataset(Source(str(tmp_path)), 2)
 
 
-def test_snapshot_layout_and_training_size(tmp_path, monkeypatch):
-    """Require a numbered split under data and accept new ImageNet snapshot sizes.
+def test_snapshot_layout_and_training_size(tmp_path, monkeypatch, recipe):
+    """Require numbered shards under data and accept new ImageNet snapshot sizes.
 
     Args:
         tmp_path (Path): Temporary snapshot directory.
         monkeypatch (pytest.MonkeyPatch): Resolves the repository to the synthetic snapshot.
+        recipe (Config): Training recipe reserving one validation image.
     """
     source = Source("ChangyuLiu/ImageNet", "validation")
+    config = replace(recipe, data=replace(recipe.data, train=source))
     monkeypatch.setattr("srgan.data.dataset.snapshot_download", Mock(return_value=str(tmp_path)))
-    path = write(tmp_path, [{"filename": "one.png", "image": pair()["gt"]}], "validation-00000-of-00001.parquet")
-    assert len(Snapshot(source, paired=False).names) == 1
+    rows = [{"filename": f"{i}.png", "image": pair()["gt"]} for i in range(3)]
+    path = write(tmp_path, rows, "validation-00000-of-00001.parquet")
+    assert len(TrainingDataset(config)) == 2
     path.rename(Path(tmp_path, path.name))
+    write(tmp_path, rows, "validation.parquet")
     with pytest.raises(FileNotFoundError, match="Parquet"):
-        Snapshot(source, paired=False)
+        TrainingDataset(config)
 
 
 def test_training_and_validation_disjoint_and_stable(recipe):
@@ -173,12 +176,11 @@ def test_training_and_validation_disjoint_and_stable(recipe):
         recipe (Config): Training recipe with three originals and one held-out image.
     """
     train, val, metadata = training_loaders(recipe, torch.device("cpu"))
-    assert train.dataset.snapshot is val.dataset.snapshot
-    assert len(train.dataset) == 2 and len(val.dataset) == 1
-    assert not set(train.dataset.indices).intersection(val.dataset.indices)
-    assert metadata["holdout"] == [val.dataset[0]["name"]]
+    assert len(train.dataset) == 2 and len(val) == 1
+    assert set(train.dataset.indices).isdisjoint(train.dataset.holdout)
+    assert metadata["holdout"] == val[0]["name"]
     assert metadata["sha256"] and metadata["training_images"] == 2
-    assert val.dataset[0] is val.dataset[0]
+    torch.testing.assert_close(val[0]["lr"], downsample(val[0]["gt"], recipe.model.scale))
     initial = train.dataset[0]["gt"]
     torch.testing.assert_close(train.dataset[0]["gt"], initial)
     train.dataset.epoch.fill_(1)
@@ -199,8 +201,7 @@ def test_group_validation_and_partition_global_batches(recipe, tmp_path):
     data = replace(recipe.data, train=Source(str(tmp_path)), holdout=7, validation_batch_size=2)
     cfg = replace(recipe, data=data)
     device = torch.device("cpu")
-    full, holdout, metadata = training_loaders(cfg, device)
-    batches = list(holdout)
+    full, batches, metadata = training_loaders(cfg, device)
     assert sorted(len(batch["name"]) for batch in batches) == [1, 2, 2, 2]
     assert {batch["gt"].shape[-1] for batch in batches} == {80, 88}
     originals = []

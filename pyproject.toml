@@ -44,6 +44,7 @@ dev = [
 srgan = ["SHA256SUMS"]
 
 [tool.setuptools.packages.find]
+namespaces = true
 include = ["srgan", "srgan.*"]
 
 [tool.pytest.ini_options]

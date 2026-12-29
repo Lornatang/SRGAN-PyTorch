@@ -88,7 +88,7 @@ batches are dropped.
 
 For validation, each held-out original yields one centered square with no random augmentation. Its side
 is the shorter axis rounded down to a multiple of eight and limited to 64–256 pixels, with edge extension
-if needed. Each process caches its own validation pairs in host memory and batches equal sizes together.
+if needed. Each process groups equal-size targets and caches the resulting LR and GT batches in host memory.
 Standalone benchmarks read the supplied full LR and GT images at the requested scale, one pair at a time.
 
 ## Recipes

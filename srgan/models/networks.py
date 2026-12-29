@@ -11,8 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-from math import log2
-
 import torch
 from torch import nn
 
@@ -76,9 +74,8 @@ class Generator(nn.Module):
         self.head = nn.Sequential(nn.Conv2d(3, channels, 9, padding=4), nn.PReLU())
         self.trunk = nn.Sequential(*(ResidualBlock(channels) for _ in range(blocks)))
         self.fusion = nn.Sequential(nn.Conv2d(channels, channels, 3, padding=1, bias=False), nn.BatchNorm2d(channels))
-        # Keep one nested sequence per scale doubling to preserve v1 weight keys.
         self.upsample = nn.Sequential()
-        for _ in range(int(log2(scale))):
+        for _ in range(scale.bit_length() - 1):
             self.upsample.append(nn.Sequential(nn.Conv2d(channels, channels * 4, 3, padding=1), nn.PixelShuffle(2), nn.PReLU()))
         self.output = nn.Conv2d(channels, 3, 9, padding=4)
         for layer in self.modules():
@@ -133,13 +130,19 @@ class Discriminator(nn.Module):
         self.pool = nn.AdaptiveAvgPool2d((6, 6))
         self.classifier = nn.Sequential(nn.Linear(8 * channels * 6 * 6, 1024), nn.LeakyReLU(0.2, inplace=True), nn.Linear(1024, 1))
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Score a batch of real or reconstructed image patches.
+    def forward(self, x: torch.Tensor, fake: torch.Tensor | None = None) -> torch.Tensor:
+        """Score one batch or a pair of real and generated batches.
 
         Args:
-            x (torch.Tensor): RGB patches of shape (N, 3, H, W).
+            x (torch.Tensor): RGB patches in NCHW layout.
+            fake (torch.Tensor | None, optional): Generated patches for a discriminator update.
 
         Returns:
-            torch.Tensor: Raw logits of shape (N, 1), one per patch.
+            torch.Tensor: One logit per patch, with the first batch preceding the second.
         """
-        return self.classifier(self.pool(self.features(x)).flatten(1))
+        features = self.pool(self.features(x)).flatten(1)
+        if fake is not None:
+            # Keep batch statistics separate while sharing the classifier and DDP forward.
+            generated = self.pool(self.features(fake)).flatten(1)
+            features = torch.cat((features, generated))
+        return self.classifier(features)

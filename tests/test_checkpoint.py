@@ -20,8 +20,8 @@ import pytest
 import torch
 from torch import nn
 
-from srgan import download
-from srgan.models import Discriminator, Generator
+from srgan.models.networks import Discriminator, Generator
+from srgan.utils import files
 from srgan.utils.checkpoint import Progress, load_weights, restore_checkpoint, save_checkpoint, save_weights
 
 
@@ -59,48 +59,33 @@ def test_resume_retains_best_optimizer_and_random_stream(tmp_path):
     opt.step()
     components = {"generator": model, "optimizer": opt}
     progress = Progress()
-    assert progress.record(31.0, 0.8)
+    assert progress.record(31.0, 0.8) == ["psnr"]
     assert not progress.record(29.0, 0.9)
+    settings = {"scale": 4, "world_size": 1, "device_type": "cpu"}
     path = Path(tmp_path, "last.pt")
-    save_checkpoint(path, progress, components, {"scale": 4})
+    executor = Mock()
+    weights = model.weight.detach().clone()
+    future = save_checkpoint(path, progress, components, settings, executor=executor)
+    assert future is executor.submit.return_value and not path.exists()
+
+    # Mutate the live state before letting the queued write proceed.
     sample = random.random(), torch.rand(2)
+    progress.record(32.0, 0.7)
     opt.param_groups[0]["lr"] = 1
-    restored = restore_checkpoint(path, components, {"scale": 4})
-    assert opt.param_groups[0]["lr"] == 0.01
+    opt.step()
+    write, target, payload = executor.submit.call_args.args
+    write(target, payload)
+
+    restored = restore_checkpoint(path, components, settings)
+    torch.testing.assert_close(model.weight, weights)
+    assert opt.param_groups[0]["lr"] == 0.01 and opt.state[model.weight]["step"] == 1
     assert restored.epoch == 2 and not restored.record(30.0, 0.85)
     assert (restored.best_psnr, restored.best_ssim) == (31.0, 0.9)
     assert random.random() == sample[0]
     torch.testing.assert_close(torch.rand(2), sample[1])
-    with pytest.raises(ValueError):
-        restore_checkpoint(path, components, {"scale": 8})
-    with pytest.raises(ValueError):
-        restore_checkpoint(path, components, {"scale": 4, "world_size": 2})
-
-
-def test_pending_save_keeps_epoch_boundary(tmp_path):
-    """Ensure queued checkpoints own their model, optimizer and progress values.
-
-    Args:
-        tmp_path (Path): Destination for the delayed checkpoint.
-    """
-    model = nn.Linear(2, 1)
-    optimizer = torch.optim.Adam(model.parameters())
-    model(torch.ones(1, 2)).sum().backward()
-    optimizer.step()
-    weights = model.weight.detach().clone()
-    progress = Progress(epoch=1)
-    executor = Mock()
-    path = Path(tmp_path, "last.pt")
-    future = save_checkpoint(path, progress, {"model": model, "optimizer": optimizer}, {}, executor=executor)
-    assert future is executor.submit.return_value and not path.exists()
-    progress.epoch += 1
-    optimizer.step()
-    write, target, payload = executor.submit.call_args.args
-    write(target, payload)
-    saved = torch.load(path, weights_only=True)
-    assert saved["progress"]["epoch"] == 1
-    torch.testing.assert_close(saved["states"]["model"]["weight"], weights)
-    assert saved["states"]["optimizer"]["state"][0]["step"] == 1
+    for change in ({"scale": 8}, {"world_size": 2}, {"device_type": "cuda"}):
+        with pytest.raises(ValueError, match="configuration"):
+            restore_checkpoint(path, components, settings | change)
 
 
 def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):
@@ -114,13 +99,13 @@ def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):
     payload = b"test weight bytes"
     source = Path(tmp_path, name)
     source.write_bytes(payload)
-    monkeypatch.setattr(download, "RELEASE_URL", tmp_path.as_uri())
-    monkeypatch.setitem(download.CHECKSUMS, name, hashlib.sha256(payload).hexdigest())
+    monkeypatch.setattr(files, "RELEASE_URL", tmp_path.as_uri())
+    monkeypatch.setitem(files.CHECKSUMS, name, hashlib.sha256(payload).hexdigest())
     monkeypatch.chdir(tmp_path)
-    target = download.download_weights("srgan-x4")
+    target = files.download_weights("srgan-x4")
     assert target.read_bytes() == payload
     source.unlink()
-    assert download.download_weights("srgan-x4") == target
+    assert files.download_weights("srgan-x4") == target
 
 
 def test_bad_checksum_keeps_destination_clean(tmp_path, monkeypatch):
@@ -130,9 +115,9 @@ def test_bad_checksum_keeps_destination_clean(tmp_path, monkeypatch):
         tmp_path (Path): Local release and destination.
         monkeypatch (pytest.MonkeyPatch): Fixture redirecting requests to the local release.
     """
-    monkeypatch.setattr(download, "RELEASE_URL", tmp_path.as_uri())
+    monkeypatch.setattr(files, "RELEASE_URL", tmp_path.as_uri())
     monkeypatch.chdir(tmp_path)
     Path(tmp_path, "srgan-x2.pt").write_bytes(b"truncated model")
     with pytest.raises(ValueError, match="Checksum"):
-        download.download_weights("srgan-x2")
+        files.download_weights("srgan-x2")
     assert not Path(tmp_path, "results", "pretrained_models", "srgan-x2.pt").exists()

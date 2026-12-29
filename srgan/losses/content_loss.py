@@ -11,6 +11,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import hashlib
+
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -22,6 +24,7 @@ class ContentLoss(nn.Module):
 
     Attributes:
         features (nn.Module): Frozen feature extractor shared by both images.
+        identity (str): Extractor identifier checked when resuming an experiment.
         mean (torch.Tensor): Broadcastable ImageNet RGB means.
         std (torch.Tensor): Broadcastable ImageNet RGB standard deviations.
     """
@@ -38,6 +41,13 @@ class ContentLoss(nn.Module):
         super().__init__()
         if features is None:
             features = vgg19(weights=VGG19_Weights.IMAGENET1K_V1).features[:35]
+            self.identity = "vgg19.IMAGENET1K_V1.conv5_4"
+        else:
+            digest = hashlib.sha256(repr(features).encode())
+            for name, value in features.state_dict().items():
+                digest.update(f"{name} {value.dtype} {value.shape}".encode())
+                digest.update(value.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy())
+            self.identity = digest.hexdigest()
         self.features = features.eval().requires_grad_(False)
         self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1), persistent=False)
         self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1), persistent=False)
