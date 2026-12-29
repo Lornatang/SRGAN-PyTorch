@@ -26,12 +26,13 @@ Issues = "https://github.com/Lornatang/srgan/issues"
 srgan = "srgan.cli:main"
 
 [project.optional-dependencies]
-data = ["huggingface_hub", "pyarrow"]
-train = ["tensorboard"]
+data = ["datasets>=3", "huggingface_hub", "pyarrow"]
+train = ["datasets>=3", "huggingface_hub", "pyarrow", "tensorboard", "lpips==0.1.4"]
 dev = [
     "build",
     "mypy",
     "pre-commit",
+    "datasets>=3",
     "pyarrow",
     "pytest",
     "pytest-cov",

@@ -16,11 +16,11 @@ from typing import Any
 
 __all__ = ["Config", "load_config", "train", "evaluate", "Predictor"]
 _EXPORTS = {
-    "Config": ("srgan.config", "Config"),
-    "load_config": ("srgan.config", "load_config"),
-    "train": ("srgan.engine.trainer", "train"),
-    "evaluate": ("srgan.engine.evaluator", "evaluate"),
-    "Predictor": ("srgan.engine.predictor", "Predictor"),
+    "Config": "config",
+    "load_config": "config",
+    "train": "engine.trainer",
+    "evaluate": "engine.evaluator",
+    "Predictor": "engine.predictor",
 }
 
 
@@ -38,7 +38,6 @@ def __getattr__(name: str) -> Any:
     """
     if name not in _EXPORTS:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module_name, attribute = _EXPORTS[name]
-    value = getattr(import_module(module_name), attribute)
+    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
     globals()[name] = value
     return value

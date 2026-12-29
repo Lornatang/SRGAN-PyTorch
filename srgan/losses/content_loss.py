@@ -11,14 +11,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-from torch import Tensor, nn
+import torch
+from torch import nn
 from torch.nn import functional as F
 from torchvision.models import VGG19_Weights, vgg19
 from torchvision.transforms import Normalize
 
 
 class ContentLoss(nn.Module):
-    """Measure feature error while retaining gradients to generated pixels."""
+    """Measure feature error while retaining gradients to generated pixels.
+
+    Attributes:
+        features (nn.Module): Frozen feature extractor shared by both images.
+        normalize (Normalize): Channel normalization using ImageNet statistics.
+    """
 
     def __init__(self, features: nn.Module | None = None):
         """Freeze the feature extractor.
@@ -32,14 +38,14 @@ class ContentLoss(nn.Module):
         self.features = features.eval().requires_grad_(False)
         self.normalize = Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
 
-    def forward(self, sr: Tensor, gt: Tensor) -> Tensor:
+    def forward(self, sr: torch.Tensor, gt: torch.Tensor) -> torch.Tensor:
         """Compute the mean squared error between feature maps.
 
         Args:
-            sr (Tensor): Generated RGB images in [0, 1].
-            gt (Tensor): Reference RGB images in [0, 1].
+            sr (torch.Tensor): Generated RGB images in [0, 1].
+            gt (torch.Tensor): Reference RGB images in [0, 1].
 
         Returns:
-            Tensor: Scalar feature loss.
+            torch.Tensor: Scalar feature loss.
         """
         return F.mse_loss(self.features(self.normalize(sr)), self.features(self.normalize(gt)))

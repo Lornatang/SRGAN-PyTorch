@@ -12,8 +12,10 @@ python -m pytest -q
 python -m build
 ```
 
-The test suite uses small synthetic images, reduced networks and an injectable feature extractor.
-It runs without public weights, training datasets, a GPU or a network connection.
+The default suite uses synthetic Parquet snapshots, small networks and an injectable feature extractor.
+It runs without public weights, a GPU or a network connection.
+The opt-in `tests/test_release.py` suite needs the release weights and benchmark snapshots. Set
+`SRGAN_RELEASE_TESTS=1` only on a machine provisioned for full-image inference and run it serially.
 Optional Git hooks are available through `pre-commit install`.
 
 ## Code organization
@@ -22,15 +24,21 @@ Optional Git hooks are available through `pre-commit install`.
 | --- | --- |
 | `srgan/cli.py` | Command arguments and calls to the Python API |
 | `srgan/config.py` | Recipe defaults and validation |
-| `srgan/data/` | Paired samples, degradation and aligned transforms |
-| `srgan/models/`, `srgan/losses/`, `srgan/metrics/` | Network definitions and tensor operations |
-| `srgan/engine/` | Training, evaluation, prediction and experiment records |
-| `srgan/utils/` | File writes, image conversion, device selection and snapshots |
+| `srgan/data/` | Parquet snapshots, dataset partitions, paired samples, loaders, crops and bicubic downsampling |
+| `srgan/models/` | Residual blocks, generator and discriminator |
+| `srgan/losses/`, `srgan/metrics/` | Feature loss and image quality metrics |
+| `srgan/engine/` | Shared training step, validation, benchmark evaluation, prediction and experiment records |
+| `srgan/utils/` | Checkpoints, image conversion, file writes and device selection |
 | `srgan/download.py` | Release downloads and checksum verification |
 
-Keep functions focused. Reuse shared behavior and document classes and functions with Google-style docstrings.
+Group related code by responsibility within these packages. Reuse common operations and avoid single-use forwarding functions.
+Use `import torch` and write `torch.Tensor` in type hints and docstrings. Import `nn` with `from torch import nn` when needed.
+Build filesystem paths with `Path(root, directory, filename)`. Pass each component as a separate argument.
+Use Google-style docstrings for classes, functions and methods, including test helpers.
+Start with a one-line summary. Add `Args:`, `Returns:` or `Yields:`, `Raises:` and `Attributes:` sections when applicable.
+Describe tensor shapes, value ranges and side effects where they matter. Explain algorithm choices in nearby comments.
 Begin every Python file with the Larry Apache 2.0 header. Put the first line of code directly below the header.
-Omit module docstrings and limit each Python line to 150 characters.
+Omit module and package docstrings. Limit each Python line to 150 characters, including indentation, comments and docstrings.
 Declare dependencies in `pyproject.toml`. Add behavioral tests alongside changes.
 
 ## Model releases

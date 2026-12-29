@@ -11,6 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-from .dataset import PairedDataset, TrainingDataset
+from .dataset import PairedDataset, Snapshot, TrainingDataset, training_loaders
 
-__all__ = ["PairedDataset", "TrainingDataset"]
+__all__ = ["PairedDataset", "Snapshot", "TrainingDataset", "training_loaders"]

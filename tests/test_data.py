@@ -11,129 +11,193 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import random
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
-import cv2
 import numpy as np
 import pytest
 import torch
+from conftest import cell, pair, write
+
+from srgan.config import Source
+from srgan.data import PairedDataset, Snapshot, training_loaders
+from srgan.data.transforms import crop_patch, downsample
+from srgan.metrics import image_quality
+from srgan.utils.image import to_bgr, to_tensor
 
 
-def test_empty_training_directory(tmp_path):
-    """Report an empty image folder before starting the first epoch.
-
-    Args:
-        tmp_path (Path): Empty training directory.
-    """
-    from srgan import Config
-    from srgan.engine.trainer import training_loader
-
-    with pytest.raises(ValueError, match="empty"):
-        training_loader(Config(train_dir=str(tmp_path)), torch.device("cpu"))
-
-
-@pytest.mark.parametrize("missing", ["gt", "lr"])
-def test_unpaired_validation_images(tmp_path, missing):
-    """Reject unmatched names on either side instead of scoring a subset.
+def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
+    """Check the requested revision, split, shard order and recorded hashes.
 
     Args:
-        tmp_path (Path): Validation directory.
-        missing (str): Side of the pair missing one file.
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+        monkeypatch (pytest.MonkeyPatch): Replaces the Hub download with a local snapshot.
     """
-    from srgan import Config
-    from srgan.engine.evaluator import validation_loaders
+    write(tmp_path, [pair("a.png")], "test-00000-of-00002.parquet")
+    write(tmp_path, [pair("b.png")], "test-00001-of-00002.parquet")
+    write(tmp_path, [pair("ignore.png")], "train.parquet")
 
-    for folder, side in [("gt", 64), ("lr", 16)]:
-        path = Path(tmp_path, "Set5", "x4", folder)
-        path.mkdir(parents=True)
-        image = np.zeros((side, side, 3), np.uint8)
-        assert cv2.imwrite(str(Path(path, "paired.png")), image)
-        if folder != missing:
-            assert cv2.imwrite(str(Path(path, "single.png")), image)
-    with pytest.raises(FileNotFoundError, match="single.png"):
-        validation_loaders(Config(validation_dirs=(str(Path(tmp_path, "Set5")),)))
+    fetch = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr("srgan.data.dataset.snapshot_download", fetch)
+    data = PairedDataset(Source("org/example", "test", "v2"), 2)
+    fetch.assert_called_once_with("org/example", repo_type="dataset", revision="v2", allow_patterns=["data/test-*.parquet", "data/test.parquet"])
+    assert len(data) == 2 and data[1]["name"] == "b.png"
+    assert data.snapshot.metadata["revision"] == tmp_path.name
+    assert len(data.snapshot.metadata["sha256"]) == 2
+    assert not list(tmp_path.rglob("*.png"))
 
 
-def test_validation_preserves_fixed_images_and_checks_dimensions(tmp_path):
-    """Use the supplied LR pixels and reject an incorrectly sized pair.
+@pytest.mark.parametrize("file", ["test-00000-of-00002.parquet", "test-00001-of-00001.parquet", "test-bad.parquet"])
+def test_missing_shards(tmp_path, file):
+    """Check that missing or incorrectly numbered shards are rejected.
 
     Args:
-        tmp_path (Path): Root of a synthetic x4 evaluation dataset.
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+        file (str): Shard filename describing an invalid or incomplete split.
     """
-    from srgan import Config
-    from srgan.engine.evaluator import validation_loaders
+    write(tmp_path, [pair()], file)
+    with pytest.raises(ValueError, match="shard"):
+        PairedDataset(Source(str(tmp_path)), 2)
 
-    root = Path(tmp_path, "Set5", "x4")
-    for folder, shape, value in [("gt", (64, 80), 0), ("lr", (16, 20), 255)]:
-        Path(root, folder).mkdir(parents=True)
-        assert cv2.imwrite(str(Path(root, folder, "scene.png")), np.full((*shape, 3), value, np.uint8))
-    loader = validation_loaders(Config(validation_dirs=(str(root.parent),)))["Set5"]
-    sample = next(iter(loader))
-    assert sample["gt"].shape == (1, 3, 64, 80)
-    assert sample["gt"].count_nonzero() == 0
-    assert sample["lr"].min() == 1
-    assert cv2.imwrite(str(Path(root, "lr", "scene.png")), np.zeros((17, 20, 3), np.uint8))
-    with pytest.raises(ValueError, match="scene.png"):
-        next(iter(loader))
+
+@pytest.mark.parametrize("name,count", [("Set5", 1), ("Set14", 13), ("Set5", 6)])
+def test_incomplete_benchmark(tmp_path, name, count):
+    """Check the exact image count required by each named benchmark.
+
+    Args:
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+        name (str): Benchmark directory name.
+        count (int): Incorrect number of image pairs to write.
+    """
+    root = Path(tmp_path, name)
+    write(root, [pair(f"{i}.png") for i in range(count)])
+    with pytest.raises(ValueError, match="expected"):
+        PairedDataset(Source(str(root)), 2)
+
+
+@pytest.mark.parametrize(
+    "changes,message",
+    [
+        ({"degradation": "unknown"}, "bicubic"),
+        ({"filename": "../a.png"}, "filename"),
+        ({"scale": 4}, "pairs"),
+        ({"lr": b"bad"}, "embedded"),
+        ({"scale": 2.1}, "integer"),
+        ({"gt": {"bytes": b"bad"}}, "decode"),
+        ({"lr": cell(np.zeros((11, 12, 3), np.uint8))}, "size mismatch"),
+    ],
+)
+def test_reject_bad_pairs(tmp_path, changes, message):
+    """Check that malformed benchmark pairs produce a specific diagnostic.
+
+    Args:
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+        changes (dict): Fields to replace in a valid pair.
+        message (str): Pattern expected in the validation error.
+    """
+    write(tmp_path, [pair() | changes])
+    with pytest.raises(ValueError, match=message):
+        PairedDataset(Source(str(tmp_path)), 2)[0]
+
+
+def test_reject_old_schema_and_wrong_split(tmp_path):
+    """Check the errors for a missing column and an unavailable split.
+
+    Args:
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+    """
+    row = pair()
+    del row["degradation"]
+    write(tmp_path, [row])
+    with pytest.raises(ValueError, match="degradation"):
+        PairedDataset(Source(str(tmp_path)), 2)
+    with pytest.raises(FileNotFoundError, match="train"):
+        Snapshot(Source(str(tmp_path), "train"), paired=False)
+
+
+def test_duplicates(tmp_path):
+    """Check that filenames differing only in case are treated as duplicates.
+
+    Args:
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+    """
+    write(tmp_path, [pair("a.png"), pair("A.png")])
+    with pytest.raises(ValueError, match="Duplicate"):
+        PairedDataset(Source(str(tmp_path)), 2)
+
+
+def test_read_fixed_pixels_and_requested_scale(tmp_path):
+    """Verify that the selected scale preserves the stored input and target pixels.
+
+    Args:
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+    """
+    write(tmp_path, [pair(scale=2), pair(scale=4, value=255) | {"gt": cell(np.zeros((128, 160, 3), np.uint8))}])
+    data = PairedDataset(Source(str(tmp_path)), 4)
+    assert len(data) == 1
+    assert data[0]["lr"].min() == 1 and data[0]["gt"].max() == 0
+
+
+def test_local_folder_of_images_is_not_a_dataset(tmp_path):
+    """Check that a bare image directory cannot be used as a Parquet snapshot.
+
+    Args:
+        tmp_path (Path): Temporary directory containing only a PNG image.
+    """
+    Path(tmp_path, "example.png").write_bytes(pair()["lr"]["bytes"])
+    with pytest.raises(FileNotFoundError, match="Parquet"):
+        PairedDataset(Source(str(tmp_path)), 2)
+
+
+def test_training_and_validation_disjoint_and_stable(recipe):
+    """Check that training crops vary while the separate holdout stays fixed.
+
+    Args:
+        recipe (Config): Training recipe with three originals and one held-out image.
+    """
+    train, val, metadata = training_loaders(recipe, torch.device("cpu"))
+    assert train.dataset.snapshot is val.dataset.snapshot
+    assert len(train.dataset) == 2 and len(val.dataset) == 1
+    assert not set(train.dataset.indices).intersection(val.dataset.indices)
+    assert metadata["holdout"] == [val.dataset[0]["name"]]
+    assert metadata["sha256"] and metadata["training_images"] == 2
+    before = val.dataset[0]
+    random.seed(100)
+    after = val.dataset[0]
+    torch.testing.assert_close(before["gt"], after["gt"])
+    assert len({train.dataset[0]["gt"].numpy().tobytes() for _ in range(4)}) > 1
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_training_crops_before_downsampling_and_batching(tmp_path, scale):
-    """Batch arbitrary originals, including a tiny image, as aligned RGB patches.
+def test_training_crops_before_downsampling_and_batching(recipe, scale):
+    """Verify that each low-resolution input comes from its corresponding target crop.
 
     Args:
-        tmp_path (Path): Directory of high-resolution originals.
-        scale (int): Magnification for this training run.
+        recipe (Config): Training recipe with three originals and one held-out image.
+        scale (int): Upscaling factor under test.
     """
-    from srgan import Config
-    from srgan.data.degradation import downsample
-    from srgan.engine.trainer import training_loader
-
-    image = np.random.default_rng(4).integers(0, 256, (75, 103, 3), dtype=np.uint8)
-    small = np.full((1, 19, 3), [0, 127, 255], np.uint8)
-    assert cv2.imwrite(str(Path(tmp_path, "photo.png")), image)
-    assert cv2.imwrite(str(Path(tmp_path, "tiny.png")), small)
-    Path(tmp_path, "README.txt").write_text("ignored")
-    config = Config(train_dir=str(tmp_path), patch_size=64, scale=scale, workers=0, batch_size=2)
-    loader = training_loader(config, torch.device("cpu"))
-    batch = next(iter(loader))
-    assert sorted(batch["name"]) == ["photo.png", "tiny.png"]
-    assert batch["gt"].shape == (2, 3, 64, 64)
-    assert batch["lr"].shape == (2, 3, 64 // scale, 64 // scale)
+    cfg = replace(recipe, model=replace(recipe.model, scale=scale))
+    train, _, _ = training_loaders(cfg, torch.device("cpu"))
+    batch = next(iter(train))
+    assert batch["gt"].shape == (2, 3, 96, 96)
+    assert batch["lr"].shape == (2, 3, 96 // scale, 96 // scale)
     for gt, lr in zip(batch["gt"], batch["lr"], strict=True):
-        torch.testing.assert_close(lr, downsample(gt, scale))
+        torch.testing.assert_close(downsample(gt, scale), lr)
+
+
+def test_undersized_patch_and_rgb_rounding():
+    """Check edge padding, channel order and rounding to 8-bit pixels."""
+    patch = crop_patch(np.full((1, 19, 3), [0, 127, 255], np.uint8), 64)
+    assert patch.dtype == np.uint8
     rgb = torch.tensor([1.0, 127 / 255, 0.0]).view(3, 1, 1)
-    torch.testing.assert_close(batch["gt"][batch["name"].index("tiny.png")], rgb.expand(3, 64, 64))
-
-
-def test_training_samples_fresh_crops(tmp_path):
-    """Sample different source pixels on repeated reads of the same image.
-
-    Args:
-        tmp_path (Path): Directory with an image encoding pixel coordinates.
-    """
-    import random
-
-    from srgan import Config
-    from srgan.engine.trainer import training_loader
-
-    ramp = np.arange(200, dtype=np.uint8)[None, :].repeat(96, axis=0)
-    assert cv2.imwrite(str(Path(tmp_path, "ramp.png")), ramp)
-    config = Config(train_dir=str(tmp_path), workers=0, batch_size=1)
-    loader = training_loader(config, torch.device("cpu"))
-    state = random.getstate()
-    try:
-        random.seed(7)
-        offsets = {batch["gt"].min().item() for _ in range(4) for batch in loader}
-    finally:
-        random.setstate(state)
-    assert len(offsets) > 1
+    torch.testing.assert_close(to_tensor(patch), rgb.expand(3, 64, 64))
+    np.testing.assert_array_equal(to_bgr(torch.tensor([0.5, 0.2, 0.1]).view(3, 1, 1)), [[[26, 51, 128]]])
 
 
 def test_image_quality_is_per_image_and_keeps_negative_correlation():
     """Distinguish identical and inverted checkerboards in one batch."""
-    from srgan.metrics import image_quality
-
     tiles = torch.arange(64) // 4
     gt = ((tiles[:, None] + tiles) % 2).float().expand(2, 3, 64, 64).contiguous()
     sr = gt.clone()
@@ -150,8 +214,6 @@ def test_ssim_of_constant_images_matches_luminance_term(y_only):
     Args:
         y_only (bool): Whether to quantize BT.601 luminance or the original channels.
     """
-    from srgan.metrics import image_quality
-
     levels = torch.arange(1, 256, dtype=torch.float32).view(-1, 1, 1, 1)
     sr = levels.expand(-1, 3, 16, 16)
     _, ssim = image_quality(sr / 255, (sr - 1) / 255, border=0, y_only=y_only)
@@ -165,19 +227,15 @@ def test_ssim_of_constant_images_matches_luminance_term(y_only):
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_training_limits_bicubic_overshoot(tmp_path, scale):
-    """Keep the training input normalized across a black-to-white step.
+def test_training_limits_bicubic_overshoot(scale):
+    """Verify that filtering a sharp edge keeps pixel values within [0, 1].
 
     Args:
-        tmp_path (Path): Training image directory.
-        scale (int): Downsampling factor.
+        scale (int): Upscaling factor under test.
     """
-    from srgan.data import TrainingDataset
-
-    image = np.zeros((96, 96, 3), np.uint8)
-    image[:, 48:] = 255
-    assert cv2.imwrite(str(Path(tmp_path, "edge.png")), image)
-    lr = TrainingDataset(tmp_path, scale, 96)[0]["lr"]
+    image = torch.zeros(3, 96, 96)
+    image[:, :, 48:] = 1.0
+    lr = downsample(image, scale)
     assert lr.min() == 0 and lr.max() == 1
 
 
@@ -188,8 +246,6 @@ def test_bicubic_preserves_linear_interiors(scale):
     Args:
         scale (int): Scale factor for the low-resolution ramp.
     """
-    from srgan.data.degradation import downsample
-
     ramp = torch.linspace(0, 1, 96).view(1, 1, 96).expand(3, 96, 96)
     result = downsample(ramp, scale)
     expected = (torch.arange(96 // scale) * scale + (scale - 1) / 2) / 95
@@ -198,8 +254,6 @@ def test_bicubic_preserves_linear_interiors(scale):
 
 def test_psnr_crops_before_luminance_conversion():
     """Check BT.601 red-channel contribution and border exclusion."""
-    from srgan.metrics import image_quality
-
     gt = torch.zeros(1, 3, 32, 32)
     sr = gt.clone()
     sr[:, 0] = 1

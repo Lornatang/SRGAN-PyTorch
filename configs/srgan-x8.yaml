@@ -1,15 +1,48 @@
-stage: srgan
-scale: 8
-train_dir: datasets/ImageNet
-validation_dirs:
-  - datasets/Set5
-  - datasets/Set14
-epochs: 18
-batch_size: 16
-patch_size: 96
-learning_rate: 0.0001
-adam_eps: 0.0001
-initial_weights: results/pretrained_models/srresnet-x8.pt
-lr_milestones: [9]
-content_weight: 1.0
-adversarial_weight: 0.001
+model:
+  stage: srgan
+  scale: 8
+  channels: 64
+  blocks: 16
+  initial_weights: results/pretrained_models/srresnet-x8.pt
+
+data:
+  train:
+    dataset: ChangyuLiu/ImageNet
+    split: validation
+    revision: 2eeae33e131bf1db85641c447f20e2a5575480d1
+  holdout: 100
+  patch_size: 96
+  batch_size: 16
+  workers: 4
+
+train:
+  epochs: 18
+  seed: 0
+  amp: true
+  compile: false
+  ema_decay: 0.999
+  ema_buffers: false
+  log_interval: 100
+
+optimizer:
+  lr: 0.0001
+  eps: 0.0001
+  milestones:
+  - 9
+  gamma: 0.5
+
+loss:
+  pixel: 1.0
+  content: 1.0
+  adversarial: 0.001
+
+evaluation:
+  selection_metric: lpips
+  y_only: true
+  benchmarks:
+  - dataset: ChangyuLiu/Set5
+    split: test
+    revision: dc763738f41206a7f195831e50f0cf16a4abd051
+  - dataset: ChangyuLiu/Set14
+    split: test
+    revision: 8dda982e72f45629547286319c2d10c7fd393d53

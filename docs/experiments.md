@@ -5,190 +5,141 @@ The [Config definition](../srgan/config.py) contains the complete field list and
 
 ## Inputs
 
-Training originals and benchmark pairs are published as Hugging Face datasets under `ChangyuLiu/`.
-The supplied recipes read local folders. One generic preparation script downloads snapshots through
-`hf download`, detects the parquet schema, and converts both training and validation datasets.
+Install `.[train]` for the full workflow or `.[data]` for PSNR and SSIM evaluation. The recipes pin the
+following Parquet snapshots. Hugging Face handles downloading and the local Arrow cache. OpenCV decodes
+the embedded bytes for each requested sample.
 
-```shell
-python -m pip install -e ".[data]"
-python scripts/prepare_hf_datasets.py ChangyuLiu/ImageNet ChangyuLiu/Set5 ChangyuLiu/Set14
-```
-
-`scripts/prepare_hf_datasets.py` accepts any repository ID or local snapshot directory:
-
-- Images (`filename`, `image`) -> `datasets/<name>/` flat originals.
-- Pairs (`filename`, `scale`, `lr`, `gt`) -> `datasets/<name>/x{scale}/lr/` and `x{scale}/gt/`.
-
-The script selects `train`, then `test`, then `validation` when a snapshot has multiple splits; `--split`
-overrides that. It also accepts `--scales`, `--filter-regex` for filename filtering, `--include` passed to
-`hf download`, `--download-root` (default `downloads/hf`), and `--output-root` (default `datasets`).
-Original encoded image bytes are preserved. Local snapshot paths skip `hf download`; non-empty output folders
-are rejected.
-
-### Download locations
-
-| Purpose | Hugging Face repository | Split | Columns |
+| Source | Split | Revision | Columns |
 | --- | --- | --- | --- |
-| Training | `ChangyuLiu/ImageNet` (4,891 images) | `validation` | `filename`, `image` |
-| Validation | `ChangyuLiu/Set5` (5 images per scale) | `test` | `filename`, `scale`, `degradation`, `lr`, `gt` |
-| Validation | `ChangyuLiu/Set14` (14 images per scale) | `test` | `filename`, `scale`, `degradation`, `lr`, `gt` |
+| [ImageNet][imagenet] | `validation` | `2eeae33e131bf1db85641c447f20e2a5575480d1` | `filename`, `image` |
+| [Set5][set5] | `test` | `dc763738f41206a7f195831e50f0cf16a4abd051` | `filename`, `scale`, `degradation`, `lr`, `gt` |
+| [Set14][set14] | `test` | `8dda982e72f45629547286319c2d10c7fd393d53` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 
-Examples:
+[imagenet]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/tree/2eeae33e131bf1db85641c447f20e2a5575480d1
+[set5]: https://huggingface.co/datasets/ChangyuLiu/Set5/tree/dc763738f41206a7f195831e50f0cf16a4abd051
+[set14]: https://huggingface.co/datasets/ChangyuLiu/Set14/tree/8dda982e72f45629547286319c2d10c7fd393d53
 
-```shell
-python scripts/prepare_hf_datasets.py ChangyuLiu/ImageNet ChangyuLiu/Set5 ChangyuLiu/Set14
-python scripts/prepare_hf_datasets.py ChangyuLiu/Set14 --scales 2 4 8
-python scripts/prepare_hf_datasets.py downloads/hf/ImageNet downloads/hf/Set5
-```
+The reader expects image structs containing encoded `bytes` and plain filenames without directory components.
+Store numbered shards under `data/`, for example `data/test-00000-of-00001.parquet`. A single
+`data/test.parquet` also works. The reader checks the shard sequence, required columns, unique filenames
+within each scale and the LR/GT dimensions. Set5 and Set14 require 5 and 14 bicubic pairs respectively at
+the requested scale. The stored 3× pairs are available for data inspection. Models support 2×, 4× and 8×.
 
-Keep the dataset names as shown and use lowercase directory names inside each benchmark. The 4× recipes use this layout.
+### Local snapshots
 
-```text
-datasets/
-  ImageNet/
-    ILSVRC2012_val_00000002.JPEG
-    ILSVRC2012_val_00000027.JPEG
-    ...
-  Set5/
-    original/bird.png
-    x4/
-      gt/bird.png
-      lr/bird.png
-  Set14/
-    original/baboon.png
-    x4/
-      gt/baboon.png
-      lr/baboon.png
-```
-
-### Training originals
-
-The default training dataset, `ChangyuLiu/ImageNet`, contains 4,891 full-resolution RGB JPEGs from the ILSVRC 2012 classification validation split.
-This project uses them as training inputs for super-resolution. Place at least `batch_size` images directly in `train_dir`.
-The default is `datasets/ImageNet/`.
-Image dimensions can vary and need not be divisible by the scale. Each time the loader reads an image, it performs these steps.
-
-1. Extend the right or bottom edge by repeating the last pixel column or row if that side is shorter than `patch_size`.
-2. Sample one random square of side `patch_size`, rotate it by a random multiple of 90° and optionally flip it horizontally.
-3. Apply antialiased bicubic downsampling and clip the result to `[0, 1]` after both filter passes. The default 96 × 96 target produces
-   a 48 × 48, 24 × 24 or 12 × 12 input at 2×, 4× or 8× respectively.
-
-The loader leaves the original files untouched. Only the patch size must be divisible by the scale.
-
-### Evaluation pairs
-
-| Dataset | Images per scale | Available scale folders |
-| --- | ---: | --- |
-| Set5 | 5 | `x2`, `x3`, `x4`, `x8` |
-| Set14 | 14 | `x2`, `x3`, `x4`, `x8` |
-
-List one or more dataset roots under `validation_dirs`. Each root must have a unique directory name.
-Training and standalone evaluation both select the `x<scale>` folder for the model's scale of 2×, 4× or 8×.
+In a copy of a recipe, replace the dataset entries with local snapshot directories and remove their
+`revision` fields. Keep the split names from the Parquet filenames. Other sections can stay unchanged.
 
 ```yaml
-scale: 4
-train_dir: datasets/ImageNet
-validation_dirs:
-  - datasets/Set5
-  - datasets/Set14
+data:
+  train:
+    dataset: /data/ImageNet
+    split: validation
+  holdout: 100
+  batch_size: 16
+  patch_size: 96
+  workers: 4
+
+evaluation:
+  selection_metric: lpips
+  y_only: true
+  benchmarks:
+    - dataset: /data/Set5
+      split: test
+    - dataset: /data/Set14
+      split: test
 ```
 
-For a single validation set, use `validation_dirs: [datasets/Set5]`. To compare more sets, add one root per line.
-Evaluation reads only the selected folder's `lr/` and `gt/` files. Both directories must have identical image names,
-and each target must be `scale` times as wide and as tall as its input. Keep the matching target for each scale,
-since different scales may use different crops of the original.
+Run `srgan train` or `srgan evaluate` directly. Each command resolves its own snapshots and checks
+the split and schema on load. Images are decoded as they are read. For evaluation, the recipe's
+`model.scale` selects the pairs to validate. Once the required snapshots are cached, set
+`HF_HUB_OFFLINE=1` to reuse them offline. TorchVision weights have a separate cache.
 
-The Set5 and Set14 benchmark pairs keep the supplied bicubic (BIC) inputs. An independent numerical check against MATLAB-style
-antialiased bicubic downsampling found a maximum difference of one level per 8-bit channel across all pairs.
-Evaluation uses the stored pixels without resampling. The `original/` folders and additional scales are available for reference.
+### Training and validation
 
-### Checkpoint selection
+The ImageNet classification split is called `validation`. For super-resolution, the reader orders its
+4,891 originals by SHA-256 of the UTF-8 filename. The first `data.holdout` filenames form a fixed validation
+set across seeds, scales and stages. The default leaves 4,791 training and 100 validation originals.
+The split separates filenames within this run. It gives no guarantee about the training history of
+externally supplied weights.
 
-At the end of each epoch, average the per-image PSNR and SSIM within each dataset. Then average those means with equal weight
-for every dataset. With the default configuration, the selection score is `(PSNR_Set5 + PSNR_Set14) / 2`.
-Set5 and Set14 each contribute 50% even though they contain different numbers of images.
+For training, the reader samples a square crop per original, rotates it by a multiple of 90° and optionally
+flips it horizontally. It pads short axes by repeating edge pixels. Cropping takes place on uint8 pixels
+before RGB conversion and normalization. Antialiased bicubic downsampling generates the LR image. A 96 × 96
+target gives a 48 × 48, 24 × 24 or 12 × 12 input. Incomplete training batches are dropped.
 
-Training replaces `best.pt` only when the unrounded mean PSNR increases. It tracks the highest mean SSIM separately.
-Use a dataset outside `validation_dirs` for held-out reporting when the listed datasets guide model selection.
+For validation, each held-out original yields one centered square with no random augmentation. Its side
+is the shorter axis rounded down to a multiple of eight and limited to 64–256 pixels, with edge extension
+if needed. The same downsampler generates the LR input. Standalone benchmarks instead read their supplied
+LR and GT bytes at the requested scale.
 
 ## Recipes
 
-| Option | Behavior |
+| Section | Behavior |
 | --- | --- |
-| `stage` | `srresnet` optimizes pixel MSE. `srgan` adds VGG19 feature MSE and an adversarial loss. |
-| `scale`, `channels`, `blocks` | Generator architecture. Released models have 64 channels and 16 residual blocks. |
-| `initial_weights` | Optional generator file for a fresh run. SRGAN recipes use the corresponding SRResNet generator. |
-| `patch_size` | Training target crop. The discriminator requires 96 pixels on each side. |
-| `workers`, `batch_size` | For debugging, set workers to zero. Reduce the batch size if memory is limited. |
-| `learning_rate`, `adam_eps` | Adam parameters. The supplied 4× recipes use 1e-8 for epsilon, while 2× and 8× use 1e-4. |
-| `lr_milestones`, `lr_gamma` | Multiply the learning rate at the listed epochs. An empty list keeps it constant. |
-| `pixel_weight`, `content_weight`, `adversarial_weight` | Generator objective coefficients. VGG19 features end at conv5_4 before ReLU. |
-| `ema_decay` | Exponential moving average decay. Set to null to disable EMA. Validation and exported generators use the EMA when enabled. |
-| `amp`, `compile` | CUDA mixed precision and optional PyTorch compilation. Compilation defaults to off. |
-| `seed`, `log_interval` | Random seed and batch logging interval. |
+| `model` | Set the stage, scale, channels, residual blocks and initial weights. Published generators use 64 channels and 16 blocks. |
+| `data` | Set the training source, holdout count, batch size, workers and patch size. The patch size must be divisible by the scale. |
+| `train` | Set epochs, seed, AMP, compilation, logging interval, EMA decay and buffer policy. AMP runs on CUDA. |
+| `optimizer` | Adam uses `lr` and `eps` (1e-8 at 4×, 1e-4 at 2× and 8×). Each milestone multiplies the learning rate by `gamma`. |
+| `loss` | SRResNet uses a positive pixel weight alone. SRGAN requires at least one positive weight. |
+| `evaluation` | `selection_metric` selects `best.pt`, `benchmarks` lists standalone datasets and `y_only` sets the PSNR and SSIM color space. |
+
+Reserve at least one validation image and leave at least one full training batch after the holdout.
+The SRGAN recipes weight pixel MSE and VGG feature MSE at 1 each and the adversarial objective at 0.001.
+
+The generator returns raw RGB predictions. Pixel MSE uses them directly so gradients reach out-of-range
+pixels. The VGG19 and discriminator inputs are clipped to [0, 1]. VGG19 features end at conv5_4 before
+ReLU. A zero content or adversarial weight skips construction of the corresponding network. The
+discriminator keeps its BatchNorm statistics fixed during the generator update. Adaptive pooling preserves
+the 6 × 6 classifier input used by the published 96 × 96 model.
+
+### Checkpoint selection
+
+Training selects checkpoints using only the fixed ImageNet holdout. SRResNet defaults to maximizing
+PSNR and SRGAN to minimizing LPIPS. With LPIPS enabled, both extrema are tracked independently.
+Use `train.ema_decay: null` to disable EMA. With EMA active, validation and generator exports use the
+averaged parameters. By default the live BatchNorm running statistics are copied at each accepted generator
+update. Set `train.ema_buffers` to `true` to include buffers in averaging.
 
 ## Artifacts
 
-Each invocation of `srgan train` starts a separate run unless you supply `--resume`.
+Each fresh run creates `results/train/<recipe-name>/<timestamp>/`.
 
-```text
-results/
-  pretrained_models/                 downloaded model files
-  train/
-    srgan-x4/
-      <timestamp>/
-        config.yaml                  effective configuration
-        environment.json             interpreter, GPU, libraries and Git revision when available
-        metrics.csv                  per-dataset scores, means and running maxima
-        tensorboard/                 training losses and validation metrics
-        best.pt                      generator with the highest mean validation PSNR
-        generator.pt                 last generator
-        discriminator.pt             last discriminator, for SRGAN
-        last.pt                      full state for the next epoch
-```
+| File | Contents |
+| --- | --- |
+| `config.yaml`, `environment.json` | Effective recipe, Python, libraries, device and Git revision when available |
+| `data.json` | Training source, split, resolved revision, shard hashes, counts and validation filenames |
+| `metrics.csv`, `tensorboard/` | Epoch scores, optimizer update counts in CSV and training losses in TensorBoard |
+| `best.pt` | Generator selected by the configured metric |
+| `best_psnr.pt`, `best_lpips.pt` | Best generator for each measured selection metric |
+| `generator.pt`, `discriminator.pt` | Final networks, including the discriminator only when trained |
+| `last.pt` | Full state for the next epoch, including optimizer, scheduler, scaler, EMA and random streams as applicable |
 
-The console, `metrics.csv` and TensorBoard report individual and mean scores. In the CSV, `psnr` and `ssim` are the means.
-For example, `Set5/psnr` and `Set14/psnr` hold the individual dataset scores.
-Run `tensorboard --logdir results/train` to compare `validation/Set5/psnr`, `validation/Set14/psnr` and `validation/psnr`.
-
-The portable format `srgan.weights.v1` stores the network role, architecture and parameters.
-Use `srgan.utils.checkpoint.load_weights(path, "discriminator")` to load a discriminator.
-Use a generator for evaluation and prediction.
-
-The full format `srgan.training.v1` stores the component states, optimizer settings, progress, RNG states and validation maxima together.
-SRGAN stores both networks in the same snapshot. The snapshot also contains the EMA, scaler and schedulers when enabled.
-Each file is written through a temporary file on the same volume and replaced after the write completes.
+`step` counts processed batches. `generator_updates` and `discriminator_updates` count successful optimizer
+steps, which may differ when AMP skips an update. The inference files retain the `srgan.weights.v1` format.
+The `srgan.training.v2` checkpoint includes the new split and loss settings. Older training checkpoints
+cannot resume under this protocol. Use a standalone generator as `model.initial_weights` for a new run.
 
 ## Resume
 
-Training updates `last.pt` after each completed validation. If you stop partway through an epoch,
-resuming repeats that epoch from the beginning. Wait for the first `last.pt` before stopping.
-Copy it to a separate file if you want to keep a particular epoch.
-
-Replace `RUN` with the timestamp of your experiment. Use its saved `config.yaml` to continue in the same directory.
-Set `epochs` to the total target. For example, to train five more epochs after completing ten, set `epochs: 15`.
+Set `train.epochs` to the desired total, above the number of completed epochs. Replace `RUN` with the
+timestamp. Resuming after an interruption repeats any unfinished epoch.
 
 ```shell
 srgan train --config results/train/srgan-x4/RUN/config.yaml --resume results/train/srgan-x4/RUN/last.pt
-srgan evaluate --config configs/srgan-x4.yaml --weights results/train/srgan-x4/RUN/best.pt
+srgan evaluate --config configs/srgan-x4.yaml --weights results/train/srgan-x4/RUN/best.pt --lpips
 ```
 
-The supplied checkpoint takes priority over `initial_weights`. You can change the total epochs, worker count and logging interval.
-Keep the worker count and dataset unchanged to reproduce the same sequence of random crops.
-Other settings, including the ordered list of validation roots, must match the saved training configuration.
-For a new objective or dataset, start a fresh run with `initial_weights`.
+The checkpoint takes priority over `model.initial_weights`. You may change the total epochs, logging
+interval, worker count and reporting benchmarks. Keep the same worker count for the same crop sequence.
+Resume checks the training source, shard hashes, holdout filenames and training settings. If you supplied
+a custom feature extractor, pass it again with the same module representation and weights.
 
 ## Evaluation protocol
 
-The [Set5 and Set14 results](../README.md#set5-and-set14-results) use all six v1.0.0 generators and fixed pairs at 2×, 4× and 8×.
-The original and repackaged archives contain the same image bytes. Changes to the paths and ZIP metadata give them different SHA-256 digests.
-
-| Dataset | Archive layout | SHA-256 |
-| --- | --- | --- |
-| Set5 | Original | `b72c22fe38f98c3379e243c8b4f429c4a38a7c3d85a63e097d42db86b3066951` |
-| Set5 | Lowercase folders | `25ee72819427643009e9d8a7e62b18694dd1c5b22a502a4fad187e12b69e782f` |
-| Set14 | Original | `8164f23b07020671840ec94fb6bb43c8f364c08983f29d1f45cf2059a317e6dd` |
-| Set14 | Lowercase folders | `8a1f8abfb8febd0b94bc35142b0cacecb43dbd5b1af05a30d1131981926d7fdd` |
+The [Set5 and Set14 table](../README.md#set5-and-set14-results) records the published v1.0.0 generators.
+For a new run, pass its exported weights explicitly. Evaluate one model at a time on a machine with
+enough memory for full-image inference. The prediction command has a separate tiled mode.
 
 1. Run one FP32 forward pass per full LR image in evaluation mode, without tiling or self-ensemble. Use the matching GT crop for each scale.
 2. Remove 2, 4 or 8 pixels from each edge of both output and target, according to scale. Convert both images to BT.601 luminance.
@@ -196,7 +147,11 @@ The original and repackaged archives contain the same image bytes. Changes to th
    and use a valid 11 × 11 Gaussian window with sigma 1.5. Compute the local moments in float64 to preserve precision on flat patches.
 4. Average each metric over the 5 or 14 images separately. Round only the final means to two decimals for PSNR and four for SSIM.
 
-Run `srgan download all` once. From the project root, the following example reproduces all 12 measurements without editing the recipes.
+Optional `--lpips` uses LPIPS v0.1 with the SqueezeNet backbone on the full RGB images scaled to
+[-1, 1]. It uses neither the luminance transform nor the border crop. Saved images use rounded
+8-bit RGB, so recomputing floating-point scores from those files can give different results.
+
+After `srgan download all`, the following example reports the benchmark measurements one model at a time.
 
 ```python
 from srgan import evaluate, load_config

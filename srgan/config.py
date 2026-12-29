@@ -17,114 +17,261 @@ from pathlib import Path
 
 import yaml
 
-from .models import Discriminator
-
-PRETRAINED_DIR = Path("results/pretrained_models")
-TRAIN_DIR = Path("results/train")
+PRETRAINED_DIR = Path("results", "pretrained_models")
+TRAIN_DIR = Path("results", "train")
 
 
 @dataclass(frozen=True)
-class Config:
-    """Specify a training stage and its data, optimization and runtime settings.
+class Source:
+    """Identify one Parquet split on the Hub or in a local snapshot.
 
-    Relative paths resolve from the working directory. Each validation root
-    contains matching lr and gt folders under the selected scale directory.
+    Attributes:
+        dataset (str): Hub repository ID or path to a local snapshot directory.
+        split (str): Split prefix used in the Parquet filenames.
+        revision (str | None): Hub commit, tag or branch. Leave unset for local snapshots.
+    """
+
+    dataset: str
+    split: str = "test"
+    revision: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the source fields before resolving any files.
+
+        Raises:
+            ValueError: If the dataset, split or optional revision is invalid.
+        """
+        if not isinstance(self.dataset, str) or not self.dataset.strip() or Path(self.dataset).name in ("", ".."):
+            raise ValueError("Expected a named dataset or snapshot")
+        if not isinstance(self.split, str) or not self.split.replace("_", "").isalnum():
+            raise ValueError("Invalid dataset split")
+        if self.revision is not None and (not isinstance(self.revision, str) or not self.revision.strip()):
+            raise ValueError("Invalid dataset revision")
+
+    @property
+    def name(self) -> str:
+        """The repository or directory basename used in evaluation reports."""
+        return Path(self.dataset).name
+
+
+IMAGENET = Source("ChangyuLiu/ImageNet", "validation", "2eeae33e131bf1db85641c447f20e2a5575480d1")
+BENCHMARKS = (
+    Source("ChangyuLiu/Set5", "test", "dc763738f41206a7f195831e50f0cf16a4abd051"),
+    Source("ChangyuLiu/Set14", "test", "8dda982e72f45629547286319c2d10c7fd393d53"),
+)
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    """Define the generator architecture and its initialization.
+
+    Attributes:
+        stage (str): Training objective, either ``srresnet`` or ``srgan``.
+        scale (int): Integer upscaling factor of 2, 4 or 8.
+        channels (int): Feature width in the generator and initial discriminator layers.
+        blocks (int): Number of residual blocks in the generator.
+        initial_weights (str | None): Standalone generator weights for a fresh run.
     """
 
     stage: str = "srresnet"
     scale: int = 4
     channels: int = 64
     blocks: int = 16
-    train_dir: str = "datasets/ImageNet"
-    validation_dirs: tuple[str, ...] = ("datasets/Set5", "datasets/Set14")
     initial_weights: str | None = None
-    epochs: int = 90
-    batch_size: int = 16
+
+
+@dataclass(frozen=True)
+class DataConfig:
+    """Configure the partition and sampling of full-resolution originals.
+
+    Attributes:
+        train (Source): Snapshot containing embedded high-resolution images.
+        holdout (int): Number of originals reserved for deterministic validation.
+        patch_size (int): Side length of each training target in high-resolution pixels.
+        batch_size (int): Number of training patches per full batch.
+        workers (int): DataLoader worker count. Zero loads samples in the main process.
+    """
+
+    train: Source = IMAGENET
+    holdout: int = 100
     patch_size: int = 96
+    batch_size: int = 16
     workers: int = 4
-    learning_rate: float = 1e-4
-    adam_eps: float = 1e-8
-    lr_milestones: tuple[int, ...] = ()
-    lr_gamma: float = 0.5
-    pixel_weight: float = 1.0
-    content_weight: float = 1.0
-    adversarial_weight: float = 0.001
-    ema_decay: float | None = 0.999
+
+
+@dataclass(frozen=True)
+class TrainConfig:
+    """Configure the training schedule, numerical precision and averaging.
+
+    Attributes:
+        epochs (int): Target total number of epochs, including those already completed.
+        seed (int): Seed for Python and PyTorch random number generators.
+        amp (bool): Enable mixed precision on CUDA.
+        compile (bool): Compile trainable networks with PyTorch.
+        ema_decay (float | None): Exponential moving average decay. None disables averaging.
+        ema_buffers (bool): Average model buffers with the parameters. False copies the live buffers.
+        log_interval (int): Number of batches between training loss reports.
+    """
+
+    epochs: int = 90
     seed: int = 0
     amp: bool = True
     compile: bool = False
-    y_only: bool = True
+    ema_decay: float | None = 0.999
+    ema_buffers: bool = False
     log_interval: int = 100
 
+
+@dataclass(frozen=True)
+class OptimizerConfig:
+    """Configure Adam and its optional epoch-based learning rate schedule.
+
+    Attributes:
+        lr (float): Initial learning rate for each optimizer.
+        eps (float): Constant added to the denominator in the Adam update.
+        milestones (tuple[int, ...]): Epochs at which to multiply the learning rate by gamma.
+        gamma (float): Learning rate multiplier at each milestone.
+    """
+
+    lr: float = 1e-4
+    eps: float = 1e-8
+    milestones: tuple[int, ...] = ()
+    gamma: float = 0.5
+
+
+@dataclass(frozen=True)
+class LossConfig:
+    """Weight each term in the generator objective.
+
+    Attributes:
+        pixel (float): Weight of the mean squared error on raw generator predictions.
+        content (float): Weight of the feature reconstruction error from a frozen extractor.
+        adversarial (float): Weight of the generator loss from discriminator logits.
+    """
+
+    pixel: float = 1.0
+    content: float = 0.0
+    adversarial: float = 0.0
+
+
+@dataclass(frozen=True)
+class EvaluationConfig:
+    """Configure validation scoring and independent benchmark reporting.
+
+    Attributes:
+        selection_metric (str): Maximize PSNR or minimize LPIPS when selecting the best generator.
+        y_only (bool): Compute PSNR and SSIM on BT.601 luminance when true and RGB otherwise.
+        benchmarks (tuple[Source, ...]): Paired snapshots for standalone evaluation.
+    """
+
+    selection_metric: str = "psnr"
+    y_only: bool = True
+    benchmarks: tuple[Source, ...] = BENCHMARKS
+
+
+@dataclass(frozen=True)
+class Config:
+    """Combine validated settings for one training or evaluation recipe.
+
+    Attributes:
+        model (ModelConfig): Training stage, architecture and initialization.
+        data (DataConfig): Training source, held-out partition and batching.
+        train (TrainConfig): Runtime settings and target epoch.
+        optimizer (OptimizerConfig): Adam and learning rate schedule settings.
+        loss (LossConfig): Generator loss coefficients.
+        evaluation (EvaluationConfig): Checkpoint selection and benchmark settings.
+    """
+
+    model: ModelConfig = ModelConfig()
+    data: DataConfig = DataConfig()
+    train: TrainConfig = TrainConfig()
+    optimizer: OptimizerConfig = OptimizerConfig()
+    loss: LossConfig = LossConfig()
+    evaluation: EvaluationConfig = EvaluationConfig()
+
     def __post_init__(self) -> None:
-        """Check the model and training constraints before allocating resources."""
-        if self.stage not in ("srresnet", "srgan"):
-            raise ValueError("stage must be srresnet or srgan")
-        for name in ("scale", "channels", "blocks", "epochs", "batch_size", "patch_size", "log_interval", "workers", "seed"):
-            value = getattr(self, name)
-            minimum = 0 if name in ("workers", "seed") else 1
-            if type(value) is not int or value < minimum:
-                raise ValueError(f"{name} must be an integer >= {minimum}")
-        if self.scale not in (2, 4, 8) or self.patch_size % self.scale:
+        """Check individual fields and constraints across recipe sections.
+
+        Raises:
+            ValueError: If a setting is invalid, the scale does not divide the patch size,
+                or the loss weights are incompatible with the selected training stage.
+        """
+        m, d, t, opt, loss, ev = self.model, self.data, self.train, self.optimizer, self.loss, self.evaluation
+        if m.stage not in ("srresnet", "srgan"):
+            raise ValueError("model.stage must be srresnet or srgan")
+        if m.initial_weights is not None and (not isinstance(m.initial_weights, str) or not m.initial_weights.strip()):
+            raise ValueError("Invalid initial_weights")
+        for obj, fields in (
+            (m, ("scale", "channels", "blocks")),
+            (d, ("patch_size", "batch_size", "holdout", "workers")),
+            (t, ("epochs", "seed", "log_interval")),
+        ):
+            for name in fields:
+                value = getattr(obj, name)
+                minimum = 0 if name in ("workers", "seed") else 1
+                if type(value) is not int or value < minimum:
+                    raise ValueError(f"{name} must be an integer >= {minimum}")
+        if m.scale not in (2, 4, 8) or d.patch_size % m.scale:
             raise ValueError("scale must be 2, 4 or 8 and divide patch_size")
-        if not isinstance(self.validation_dirs, (list, tuple)) or not self.validation_dirs:
-            raise ValueError("validation_dirs must list at least one dataset root")
-        if any(not isinstance(root, str) or Path(root).name.strip() in ("", "..") for root in self.validation_dirs):
-            raise ValueError("validation_dirs must contain named dataset directories")
-        if len({Path(root).name.casefold() for root in self.validation_dirs}) != len(self.validation_dirs):
-            raise ValueError("validation_dirs must have unique dataset names")
-        object.__setattr__(self, "validation_dirs", tuple(self.validation_dirs))
-        for name in ("train_dir", "initial_weights"):
-            path = getattr(self, name)
-            if name == "initial_weights" and path is None:
-                continue
-            if not isinstance(path, str) or not path.strip():
-                raise ValueError(f"Invalid path for {name}")
-        if self.stage == "srgan" and self.patch_size != Discriminator.crop_size:
-            raise ValueError("SRGAN requires patch_size 96")
-        for name in ("learning_rate", "adam_eps", "lr_gamma", "pixel_weight", "content_weight", "adversarial_weight"):
-            value = getattr(self, name)
-            if type(value) not in (int, float) or not isfinite(value) or value < 0:
+        if not isinstance(d.train, Source) or not ev.benchmarks or not all(isinstance(src, Source) for src in ev.benchmarks):
+            raise ValueError("Provide a training source and at least one benchmark")
+        if len({src.name.casefold() for src in ev.benchmarks}) != len(ev.benchmarks):
+            raise ValueError("Benchmarks must have unique names")
+        for name, value in {**asdict(loss), "lr": opt.lr, "eps": opt.eps, "gamma": opt.gamma}.items():
+            if type(value) not in (int, float) or not isfinite(value) or value < 0 or (value == 0 and name in ("lr", "eps", "gamma")):
                 raise ValueError(f"Invalid {name}")
-            if value == 0 and name in ("learning_rate", "adam_eps", "lr_gamma"):
-                raise ValueError(f"Invalid {name}")
-        if self.ema_decay is not None and (type(self.ema_decay) not in (int, float) or not 0 <= self.ema_decay < 1):
+        if m.stage == "srresnet" and (not loss.pixel or loss.content or loss.adversarial):
+            raise ValueError("SRResNet requires only a positive pixel loss")
+        if not (loss.pixel or loss.content or loss.adversarial):
+            raise ValueError("SRGAN requires at least one active loss")
+        if t.ema_decay is not None and (type(t.ema_decay) not in (int, float) or not 0 <= t.ema_decay < 1):
             raise ValueError("ema_decay must be in [0, 1) or null")
-        if any(type(step) is not int or step < 1 for step in self.lr_milestones):
-            raise ValueError("lr_milestones must contain positive epoch numbers")
-        for name in ("amp", "compile", "y_only"):
-            if type(getattr(self, name)) is not bool:
+        if any(type(step) is not int or step < 1 for step in opt.milestones):
+            raise ValueError("milestones must contain positive epoch numbers")
+        for name, flag in (("amp", t.amp), ("compile", t.compile), ("ema_buffers", t.ema_buffers), ("y_only", ev.y_only)):
+            if type(flag) is not bool:
                 raise ValueError(f"{name} must be true or false")
+        if ev.selection_metric not in ("psnr", "lpips"):
+            raise ValueError("selection_metric must be psnr or lpips")
 
     @property
     def name(self) -> str:
-        """Return the name shared by the recipe, run and published weights.
-
-        Returns:
-            str: Recipe name such as srgan-x4.
-        """
-        return f"{self.stage}-x{self.scale}"
+        """The stage and scale identifier shared by runs and published weights."""
+        return f"{self.model.stage}-x{self.model.scale}"
 
     def resume_settings(self) -> dict:
-        """Return settings affecting the training state, allowing a longer run.
+        """Collect the settings that must match when resuming a run.
 
         Returns:
-            dict: Settings used to validate a resumed run.
+            dict: Recipe fields that affect the training state or checkpoint selection.
+                The target epoch, logging interval, worker count, initial weights and
+                standalone benchmarks may change between invocations.
         """
         settings = asdict(self)
-        for field in ("initial_weights", "epochs", "log_interval", "workers"):
-            del settings[field]
+        for section, name in (
+            ("model", "initial_weights"),
+            ("train", "epochs"),
+            ("train", "log_interval"),
+            ("data", "workers"),
+            ("evaluation", "benchmarks"),
+        ):
+            del settings[section][name]
         return settings
 
 
 def load_config(path: Config | str | Path) -> Config:
-    """Load a YAML recipe and reject unknown settings.
+    """Load a nested YAML recipe or reuse an existing configuration.
 
     Args:
-        path (Config | str | Path): Recipe file or validated configuration.
+        path (Config | str | Path): Validated configuration or path to a YAML file.
 
     Returns:
-        Config: Validated configuration with defaults applied.
+        Config: Recipe with defaults applied and cross-section constraints checked.
+
+    Raises:
+        OSError: If the recipe cannot be read.
+        yaml.YAMLError: If the file contains malformed YAML.
+        ValueError: If the top level is not a mapping or a recipe field is unknown or invalid.
     """
     if isinstance(path, Config):
         return path
@@ -132,8 +279,23 @@ def load_config(path: Config | str | Path) -> Config:
     if not isinstance(values, dict):
         raise ValueError(f"Expected YAML mapping in {path}")
     try:
-        if "lr_milestones" in values:
-            values["lr_milestones"] = tuple(values["lr_milestones"])
-        return Config(**values)
-    except (TypeError, ValueError) as error:
+        data = values.pop("data", {})
+        if "train" in data:
+            data["train"] = Source(**data["train"])
+        evaluation = values.pop("evaluation", {})
+        if "benchmarks" in evaluation:
+            evaluation["benchmarks"] = tuple(Source(**item) for item in evaluation["benchmarks"])
+        optimizer = values.pop("optimizer", {})
+        if "milestones" in optimizer:
+            optimizer["milestones"] = tuple(optimizer["milestones"])
+        return Config(
+            model=ModelConfig(**values.pop("model", {})),
+            data=DataConfig(**data),
+            train=TrainConfig(**values.pop("train", {})),
+            optimizer=OptimizerConfig(**optimizer),
+            loss=LossConfig(**values.pop("loss", {})),
+            evaluation=EvaluationConfig(**evaluation),
+            **values,
+        )
+    except (ValueError, TypeError) as error:
         raise ValueError(f"Invalid recipe {path}: {error}") from error

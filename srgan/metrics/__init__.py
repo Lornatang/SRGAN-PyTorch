@@ -11,34 +11,40 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import hashlib
 from functools import lru_cache
+from importlib.resources import files
+from io import BytesIO
 
 import torch
-from torch import Tensor
+from torch import nn
 from torch.nn import functional as F
+
+# The LPIPS 0.1.4 distribution bundles the v0.1 SqueezeNet calibration in pre-zip PyTorch format.
+_CALIBRATION_SHA256 = "4a5350f23600cb79923ce65bb07cbf57dca461329894153e05a1346bd531cf76"
 
 
 @lru_cache(maxsize=1)
-def _gaussian_kernel() -> Tensor:
+def _gaussian_kernel() -> torch.Tensor:
     """Build one axis of the separable 11 by 11 SSIM window.
 
     Returns:
-        Tensor: A normalized Gaussian row with standard deviation 1.5.
+        torch.Tensor: A normalized Gaussian row with standard deviation 1.5.
     """
     offsets = torch.arange(-5, 6, dtype=torch.float64)
     weights = torch.exp(-offsets.square() / (2 * 1.5**2))
     return weights / weights.sum()
 
 
-def _ssim(x: Tensor, y: Tensor) -> Tensor:
+def _ssim(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     """Measure structural similarity using quantized pixel intensities.
 
     Args:
-        x (Tensor): Predicted image batch in [0, 1].
-        y (Tensor): Target image batch in [0, 1].
+        x (torch.Tensor): Predicted image batch in [0, 1].
+        y (torch.Tensor): Target image batch in [0, 1].
 
     Returns:
-        Tensor: One SSIM score per image, including negative correlations.
+        torch.Tensor: One SSIM score per image, including negative correlations.
     """
     # Subtracting nearly equal second moments in float32 can produce SSIM above one on flat patches.
     x, y = (x * 255).round().double(), (y * 255).round().double()
@@ -46,14 +52,14 @@ def _ssim(x: Tensor, y: Tensor) -> Tensor:
     horizontal = _gaussian_kernel().to(x).expand(channels, 1, 1, 11)
     vertical = horizontal.transpose(2, 3)
 
-    def smooth(value: Tensor) -> Tensor:
+    def smooth(value: torch.Tensor) -> torch.Tensor:
         """Compute local means independently for each channel.
 
         Args:
-            value (Tensor): Per-pixel intensity or product.
+            value (torch.Tensor): Per-pixel intensity or product.
 
         Returns:
-            Tensor: Gaussian-weighted means over valid windows.
+            torch.Tensor: Gaussian-weighted means over valid windows.
         """
         rows = F.conv2d(value, horizontal, groups=channels)
         return F.conv2d(rows, vertical, groups=channels)
@@ -68,17 +74,21 @@ def _ssim(x: Tensor, y: Tensor) -> Tensor:
     return (luminance * contrast).mean((1, 2, 3))
 
 
-def image_quality(sr: Tensor, gt: Tensor, border: int, y_only: bool = True) -> tuple[Tensor, Tensor]:
+def image_quality(sr: torch.Tensor, gt: torch.Tensor, border: int, y_only: bool = True) -> tuple[torch.Tensor, torch.Tensor]:
     """Measure PSNR and SSIM after optional BT.601 luminance conversion.
 
     Args:
-        sr (Tensor): Predicted RGB images, NCHW in [0, 1].
-        gt (Tensor): Corresponding ground truth images.
+        sr (torch.Tensor): Predicted RGB images, NCHW in [0, 1].
+        gt (torch.Tensor): Corresponding ground truth images.
         border (int): Pixels removed from each edge before evaluation.
         y_only (bool, optional): Evaluate luminance instead of the three RGB channels. Defaults to ``True``.
 
     Returns:
-        tuple[Tensor, Tensor]: Two vectors of per-image PSNR and SSIM scores.
+        tuple[torch.Tensor, torch.Tensor]: Two vectors of per-image PSNR and SSIM scores.
+
+    Raises:
+        ValueError: If the inputs are not matching NCHW RGB batches or the border
+            is negative or leaves fewer than 11 pixels on either axis.
     """
     if sr.shape != gt.shape or sr.ndim != 4 or sr.size(1) != 3:
         raise ValueError("Expected matching batches of RGB images")
@@ -91,3 +101,30 @@ def image_quality(sr: Tensor, gt: Tensor, border: int, y_only: bool = True) -> t
         sr, gt = (((image.permute(0, 2, 3, 1) @ weights).permute(0, 3, 1, 2) + 16) / 255 for image in (sr, gt))
     mse = ((sr - gt).square() + 1e-8).mean((1, 2, 3))
     return 10 * torch.log10(1 / mse), _ssim(sr, gt)
+
+
+def load_lpips(device: torch.device) -> nn.Module:
+    """Load the frozen SqueezeNet LPIPS metric with v0.1 calibration.
+
+    Only the bundled calibration file is loaded with the legacy PyTorch
+    loader, after its SHA-256 digest has been verified.
+
+    Args:
+        device (torch.device): Device on which to run the metric.
+
+    Returns:
+        nn.Module: Evaluation module that compares pairs of RGB batches in [-1, 1].
+
+    Raises:
+        ValueError: If the calibration file does not match the expected digest.
+    """
+    from lpips import LPIPS
+
+    data = files("lpips").joinpath("weights", "v0.1", "squeeze.pth").read_bytes()
+    if hashlib.sha256(data).hexdigest() != _CALIBRATION_SHA256:
+        raise ValueError("Unexpected LPIPS calibration weights")
+    metric = LPIPS(net="squeeze", pretrained=False, verbose=False)
+    weights = torch.load(BytesIO(data), map_location="cpu", weights_only=False)
+    for index, layer in enumerate(metric.lins):
+        layer.load_state_dict({"model.1.weight": weights[f"lin{index}.model.1.weight"]})
+    return metric.eval().requires_grad_(False).to(device)

@@ -1,11 +1,47 @@
-stage: srresnet
-scale: 4
-train_dir: datasets/ImageNet
-validation_dirs:
-  - datasets/Set5
-  - datasets/Set14
-epochs: 90
-batch_size: 16
-patch_size: 96
-learning_rate: 0.0001
-adam_eps: 0.00000001
+model:
+  stage: srresnet
+  scale: 4
+  channels: 64
+  blocks: 16
+  initial_weights: null
+
+data:
+  train:
+    dataset: ChangyuLiu/ImageNet
+    split: validation
+    revision: 2eeae33e131bf1db85641c447f20e2a5575480d1
+  holdout: 100
+  patch_size: 96
+  batch_size: 16
+  workers: 4
+
+train:
+  epochs: 90
+  seed: 0
+  amp: true
+  compile: false
+  ema_decay: 0.999
+  ema_buffers: false
+  log_interval: 100
+
+optimizer:
+  lr: 0.0001
+  eps: 1.0e-08
+  milestones: []
+  gamma: 0.5
+
+loss:
+  pixel: 1.0
+  content: 0.0
+  adversarial: 0.0
+
+evaluation:
+  selection_metric: psnr
+  y_only: true
+  benchmarks:
+  - dataset: ChangyuLiu/Set5
+    split: test
+    revision: dc763738f41206a7f195831e50f0cf16a4abd051
+  - dataset: ChangyuLiu/Set14
+    split: test
+    revision: 8dda982e72f45629547286319c2d10c7fd393d53

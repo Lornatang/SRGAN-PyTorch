@@ -16,65 +16,41 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
-from torch import Tensor
-
-IMAGE_SUFFIXES = {".bmp", ".png", ".jpeg", ".jpg", ".tiff", ".tif", ".webp", ".ppm", ".pgm", ".jp2"}
 
 
-def image_paths(directory: Path) -> list[Path]:
-    """List image files in a deterministic order.
+def to_tensor(bgr: np.ndarray | Path) -> torch.Tensor:
+    """Convert a BGR array or image file to a normalized RGB tensor.
 
     Args:
-        directory (Path): Folder containing the images.
+        bgr (np.ndarray | Path): Unsigned 8-bit HWC image in BGR order or a path to decode.
 
     Returns:
-        list[Path]: Sorted image paths.
+        torch.Tensor: Float RGB image in CHW order, scaled to [0, 1].
+
+    Raises:
+        ValueError: If OpenCV cannot decode the file or the input is not an
+            8-bit HWC image with three channels.
     """
-    paths = sorted(p for p in directory.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
-    if not paths:
-        raise ValueError(f"Image directory is empty: {directory}")
-    return paths
-
-
-def to_tensor(bgr: np.ndarray) -> Tensor:
-    """Convert an OpenCV image to a tensor.
-
-    Args:
-        bgr (np.ndarray): Unsigned 8-bit HWC image in BGR order.
-
-    Returns:
-        Tensor: Float RGB image in CHW order, scaled to [0, 1].
-    """
+    if isinstance(bgr, Path):
+        image = cv2.imread(str(bgr), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Cannot read image: {bgr}")
+        bgr = image
     if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
         raise ValueError("Expected an 8-bit BGR image")
     return torch.from_numpy(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1).float() / 255
 
 
-def read_image(path: Path) -> Tensor:
-    """Load a color image.
+def to_bgr(image: torch.Tensor) -> np.ndarray:
+    """Convert a normalized RGB tensor to an OpenCV image.
 
     Args:
-        path (Path): Image file to decode.
+        image (torch.Tensor): A single RGB image of shape (3, H, W).
 
     Returns:
-        Tensor: A normalized RGB tensor.
+        np.ndarray: An HWC array in BGR order, rounded and clipped to [0, 255] as uint8.
     """
-    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
-    if image is None:
-        raise ValueError(f"Cannot read image: {path}")
-    return to_tensor(image)
-
-
-def to_bgr(image: Tensor) -> np.ndarray:
-    """Convert normalized RGB to a writable image.
-
-    Args:
-        image (Tensor): A single CHW tensor.
-
-    Returns:
-        np.ndarray: An 8-bit HWC array in BGR order.
-    """
-    rgb = image.detach().permute(1, 2, 0).float().mul(255).clamp(0, 255).byte().cpu().numpy()
+    rgb = image.detach().permute(1, 2, 0).float().mul(255).round().clamp(0, 255).byte().cpu().numpy()
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
@@ -84,6 +60,9 @@ def write_image(path: Path, bgr: np.ndarray) -> None:
     Args:
         path (Path): Destination including the file extension.
         bgr (np.ndarray): OpenCV image.
+
+    Raises:
+        OSError: If the parent directory cannot be created or OpenCV reports a failed write.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     if not cv2.imwrite(str(path), bgr):

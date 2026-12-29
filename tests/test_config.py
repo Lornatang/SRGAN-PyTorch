@@ -11,103 +11,102 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
+import yaml
+
+from srgan.config import Config, DataConfig, EvaluationConfig, LossConfig, ModelConfig, OptimizerConfig, Source, TrainConfig, load_config
 
 ROOT = Path(__file__).parents[1]
 
 
 @pytest.mark.parametrize("stage", ["srresnet", "srgan"])
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_recipe(stage, scale):
-    """Load each supplied recipe and infer its associated model.
+def test_recipe(stage, scale, tmp_path):
+    """Check the published recipe settings and round-trip them through YAML.
 
     Args:
-        stage (str): Reconstruction or adversarial training stage.
-        scale (int): Upscale factor.
+        stage (str): Model stage named in the recipe.
+        scale (int): Upscaling factor under test.
+        tmp_path (Path): Temporary directory for the serialized recipe.
     """
-    from srgan.config import load_config
-
     config = load_config(Path(ROOT, "configs", f"{stage}-x{scale}.yaml"))
-    assert config.scale == scale and config.stage == stage
     assert config.name == f"{stage}-x{scale}"
-    assert config.train_dir == "datasets/ImageNet"
-    assert config.validation_dirs == ("datasets/Set5", "datasets/Set14")
-    assert config.epochs == (90 if stage == "srresnet" else 18)
-    assert config.adam_eps == (1e-8 if scale == 4 else 1e-4)
-    assert config.patch_size % scale == 0
+    assert config.model.scale == scale and config.model.stage == stage
+    assert config.data.train.dataset == "ChangyuLiu/ImageNet"
+    assert config.data.train.split == "validation"
+    assert config.data.train.revision and config.data.holdout == 100
+    assert [s.name for s in config.evaluation.benchmarks] == ["Set5", "Set14"]
+    assert all(s.split == "test" and s.revision for s in config.evaluation.benchmarks)
+    assert config.optimizer.eps == (1e-8 if scale == 4 else 1e-4)
+    assert config.loss.pixel == 1
+    if stage == "srgan":
+        assert config.loss == LossConfig(1, 1, 0.001)
+        assert config.model.initial_weights == f"results/pretrained_models/srresnet-x{scale}.pt"
+        assert config.evaluation.selection_metric == "lpips"
+        assert config.train.epochs == 18
+    else:
+        assert config.evaluation.selection_metric == "psnr"
+        assert config.train.epochs == 90
+    saved = Path(tmp_path, "recipe.yaml")
+    saved.write_text(yaml.safe_dump(asdict(config)))
+    assert load_config(saved) == config
 
 
 @pytest.mark.parametrize(
-    "options", [{"scale": 3}, {"patch_size": 95}, {"batch_size": 0}, {"workers": -1}, {"stage": "unknown"}, {"learning_rate": -1}]
+    "options",
+    [
+        {"model": ModelConfig(scale=3)},
+        {"data": DataConfig(patch_size=95)},
+        {"data": DataConfig(batch_size=0)},
+        {"data": DataConfig(workers=-1)},
+        {"data": DataConfig(holdout=0)},
+        {"train": TrainConfig(amp="false")},
+        {"train": TrainConfig(ema_decay=1)},
+        {"optimizer": OptimizerConfig(lr=-1)},
+        {"optimizer": OptimizerConfig(eps=False)},
+        {"optimizer": OptimizerConfig(milestones=(-2,))},
+        {"evaluation": EvaluationConfig(benchmarks=())},
+        {"evaluation": EvaluationConfig(selection_metric="unknown")},
+        {"evaluation": EvaluationConfig(benchmarks=(Source("a/Set5"), Source("b/set5")))},
+        {"model": ModelConfig(stage="other")},
+        {"loss": LossConfig(content=1)},
+        {"loss": LossConfig(pixel=0)},
+        {"loss": LossConfig(pixel=float("nan"))},
+        {"model": ModelConfig(stage="srgan"), "loss": LossConfig(pixel=0)},
+    ],
 )
-def test_invalid_training_settings(options):
-    """Reject invalid settings before starting an experiment.
+def test_reject_invalid_configuration(options):
+    """Check that invalid values and incompatible settings fail at construction.
 
     Args:
-        options (dict): Invalid field overrides.
+        options (dict): Section overrides passed to the configuration constructor.
     """
-    from srgan.config import Config
-
     with pytest.raises(ValueError):
         Config(**options)
 
 
-def test_unknown_option_has_a_useful_error(tmp_path):
-    """Point out a misspelled option.
+@pytest.mark.parametrize("bad", ["train_dir: old_folder", "optimizer: {learing_rate: 0.1}", "data: {train: {dataset: x, split: null}}", "train: 5"])
+def test_reject_invalid_yaml(tmp_path, bad):
+    """Check that the loader identifies invalid fields and malformed sections.
 
     Args:
-        tmp_path (Path): Temporary recipe directory.
+        tmp_path (Path): Temporary directory for the invalid recipe.
+        bad (str): YAML text that violates the recipe schema.
     """
-    from srgan.config import load_config
-
-    path = Path(tmp_path, "invalid.yaml")
-    path.write_text("learing_rate: 0.1")
-    with pytest.raises(ValueError, match="learing_rate"):
+    path = Path(tmp_path, "bad.yaml")
+    path.write_text(bad)
+    with pytest.raises(ValueError, match="Invalid recipe"):
         load_config(path)
 
 
-def test_artifact_locations():
-    """Use separate project directories for published and trained models."""
-    from srgan.config import PRETRAINED_DIR, TRAIN_DIR, load_config
-
-    assert PRETRAINED_DIR == Path("results/pretrained_models")
-    assert TRAIN_DIR == Path("results/train")
-    config = load_config(Path(ROOT, "configs", "srgan-x4.yaml"))
-    assert Path(config.initial_weights) == Path(PRETRAINED_DIR, "srresnet-x4.pt")
-
-
-def test_default_dataset_paths():
-    """Use the datasets directory for training and scale-specific validation."""
-    from srgan import Config
-
-    config = Config(scale=8)
-    assert config.train_dir == "datasets/ImageNet"
-    assert config.validation_dirs == ("datasets/Set5", "datasets/Set14")
-
-
-@pytest.mark.parametrize("directories", [[], [" "], [None], [".."], "Set5", {"Set5": "data"}, ["a/Set5", "b/set5"]])
-def test_invalid_validation_directories(directories):
-    """Reject empty or ambiguous validation sets before training.
+def test_resume_can_change_benchmarks_but_not_holdout(recipe):
+    """Verify that only the holdout change affects resume compatibility.
 
     Args:
-        directories (list): Invalid dataset roots or colliding dataset names.
+        recipe (Config): Training recipe with three originals and one held-out image.
     """
-    from srgan import Config
-
-    with pytest.raises(ValueError, match="validation_dirs"):
-        Config(validation_dirs=directories)
-
-
-@pytest.mark.parametrize("name", ["amp", "learning_rate", "content_weight", "ema_decay"])
-def test_wrong_scalar_types_are_invalid(name):
-    """Reject text in numeric and Boolean settings with a configuration error.
-
-    Args:
-        name (str): Setting to validate.
-    """
-    from srgan import Config
-
-    with pytest.raises(ValueError, match=name):
-        Config(**{name: "invalid"})
+    assert recipe.resume_settings() == replace(recipe, evaluation=EvaluationConfig()).resume_settings()
+    assert recipe.resume_settings() != replace(recipe, data=replace(recipe.data, holdout=2)).resume_settings()

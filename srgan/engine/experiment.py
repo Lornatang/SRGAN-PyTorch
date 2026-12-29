@@ -15,9 +15,9 @@ import csv
 import json
 import platform
 import subprocess
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import torch
 import torchvision
@@ -26,19 +26,17 @@ import yaml
 from srgan.config import Config
 from srgan.utils.checkpoint import Progress
 
-if TYPE_CHECKING:
-    from torch.utils.tensorboard import SummaryWriter
-
-    from .evaluator import Evaluation
+from .evaluator import Evaluation
 
 
-def record_run(run: Path, config: Config, device: torch.device) -> None:
-    """Write the effective configuration and runtime metadata.
+def record_run(run: Path, config: Config, device: torch.device, metadata: dict) -> None:
+    """Write the resolved recipe, runtime environment and data provenance.
 
     Args:
-        run (Path): Directory for this experiment.
-        config (Config): Recipe with all defaults applied.
+        run (Path): Existing directory for the experiment.
+        config (Config): Recipe with defaults applied.
         device (torch.device): Resolved training device.
+        metadata (dict): Source revision, shard hashes, counts and validation filenames.
     """
     environment = {
         "python": platform.python_version(),
@@ -55,26 +53,28 @@ def record_run(run: Path, config: Config, device: torch.device) -> None:
             environment["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=root, timeout=5).strip()
         except (OSError, subprocess.SubprocessError):
             environment["commit"] = None
-    Path(run, "environment.json").write_text(json.dumps(environment, indent=2) + "\n", encoding="utf-8")
+    for name, payload in (("data", metadata), ("environment", environment)):
+        Path(run, f"{name}.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     Path(run, "config.yaml").write_text(yaml.safe_dump(asdict(config), sort_keys=False), encoding="utf-8")
 
 
-def record_epoch(run: Path, progress: Progress, evaluation: "Evaluation", tensorboard: "SummaryWriter") -> None:
+def record_epoch(run: Path, progress: Progress, evaluation: Evaluation, add_scalar: Callable[[str, float, int], None]) -> None:
     """Report the same validation scores to the console, TensorBoard and CSV.
 
     Args:
         run (Path): Experiment directory.
         progress (Progress): Completed epoch, dataset averages and running best scores.
         evaluation (Evaluation): Per-dataset scores and their equally weighted means.
-        tensorboard (SummaryWriter): Event writer for the current run.
+        add_scalar (Callable): Log a metric tag, its value and the completed epoch.
     """
     row = asdict(progress)
     for name, scores in [*evaluation["datasets"].items(), (None, evaluation["mean"])]:
         for metric, value in scores.items():
             key = f"{name}/{metric}" if name else metric
             row[key] = value
-            tensorboard.add_scalar(f"validation/{key}", value, progress.epoch)
-        print(f"Epoch {progress.epoch} {name or 'Mean'} PSNR {scores['psnr']:.4f} SSIM {scores['ssim']:.6f}")
+            add_scalar(f"validation/{key}", value, progress.epoch)
+        values = " ".join(f"{key} {value:.6f}" for key, value in scores.items())
+        print(f"Epoch {progress.epoch} {name or 'Mean'} {values}")
     with Path(run, "metrics.csv").open("a", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(row))
         if handle.tell() == 0:

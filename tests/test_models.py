@@ -11,38 +11,40 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 import torch
 from torch import nn
 
+from srgan.losses import ContentLoss
+from srgan.models import Discriminator, Generator
+
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_generator_resolution_and_range(scale):
-    """Upscale non-square images without leaving the normalized RGB range.
+def test_generator_resolution(scale):
+    """Check non-square outputs and the upsampling keys used by v1 weights.
 
     Args:
         scale (int): Magnification to exercise.
     """
-    from srgan.models import Generator
-
     model = Generator(scale, channels=8, blocks=2).eval()
+    keys = {key for key in model.state_dict() if key.startswith("upsample.")}
+    assert keys == {f"upsample.{i}.{key}" for i in range(scale.bit_length() - 1) for key in ("0.weight", "0.bias", "2.weight")}
     output = model(torch.rand(1, 3, 7, 9))
     assert output.shape == (1, 3, 7 * scale, 9 * scale)
-    assert output.min() >= 0 and output.max() <= 1
+    assert torch.isfinite(output).all()
 
 
 def test_discriminator_scores_each_crop():
     """Produce a single logit per 96-pixel training crop."""
-    from srgan.models import Discriminator
-
     net = Discriminator(channels=4)
     assert net(torch.rand(2, 3, 96, 96)).shape == (2, 1)
 
 
 def test_content_loss_backpropagates_only_to_generated_pixels():
     """Keep the feature extractor frozen while training the generator."""
-    from srgan.losses import ContentLoss
-
     features = nn.Conv2d(3, 4, 1)
     loss = ContentLoss(features)
     sr = torch.rand(1, 3, 8, 8, requires_grad=True)
@@ -57,15 +59,25 @@ def test_content_loss_slices_before_final_relu(monkeypatch):
     Args:
         monkeypatch (pytest.MonkeyPatch): Pytest monkeypatch fixture.
     """
-    from srgan.losses import content_loss as module
+    features = nn.Sequential(*(nn.Identity() for _ in range(38)))
+    monkeypatch.setattr("srgan.losses.content_loss.vgg19", Mock(return_value=SimpleNamespace(features=features)))
+    assert len(ContentLoss().features) == 35
 
-    class FakeVGG(nn.Module):
-        """Minimal VGG container with 38 candidate feature layers."""
 
-        def __init__(self):
-            """Create identity layers for slice verification."""
-            super().__init__()
-            self.features = nn.Sequential(*(nn.Identity() for _ in range(38)))
+def test_out_of_range_reconstruction_has_gradient():
+    """Check that reconstruction gradients correct predictions outside [0, 1]."""
+    model = Generator(2, 4, 1)
+    with torch.no_grad():
+        model.output.weight.zero_()
+        model.output.bias.copy_(torch.tensor([-2.0, 0.5, 3.0]))
+    sr = model(torch.rand(1, 3, 12, 12))
+    (sr - 0.5).square().mean().backward()
+    assert model.output.bias.grad[0] < 0 and model.output.bias.grad[2] > 0
 
-    monkeypatch.setattr(module, "vgg19", lambda weights=None: FakeVGG())
-    assert len(module.ContentLoss().features) == 35
+
+def test_discriminator_accepts_non_default_patch():
+    """Check larger patches and preserve the original classifier scores for 96-pixel crops."""
+    net = Discriminator(4).eval()
+    assert net(torch.zeros(2, 3, 128, 128)).shape == (2, 1)
+    x = torch.rand(1, 3, 96, 96)
+    torch.testing.assert_close(net(x), net.classifier(net.features(x).flatten(1)), rtol=0, atol=0)

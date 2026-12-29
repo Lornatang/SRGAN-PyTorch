@@ -22,6 +22,9 @@ def resolve_device(name: str) -> torch.device:
 
     Returns:
         torch.device: A usable PyTorch device.
+
+    Raises:
+        ValueError: If the requested device type is unsupported or the CUDA device is unavailable.
     """
     if name == "auto":
         name = "cuda" if torch.cuda.is_available() else "cpu"
