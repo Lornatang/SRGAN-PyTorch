@@ -28,16 +28,21 @@ srgan = "srgan.cli:main"
 [project.optional-dependencies]
 data = ["datasets>=3", "huggingface_hub", "pyarrow"]
 train = ["datasets>=3", "huggingface_hub", "pyarrow", "tensorboard", "lpips==0.1.4"]
+
+[dependency-groups]
+build = ["build==1.6.1"]
+lint = ["ruff==0.17.8"]
+test = ["pytest==9.2.0"]
+type-check = ["mypy==2.5.0", "types-PyYAML==6.0.12.20261226"]
+uv = ["uv==0.14.0"]
 dev = [
-    "build",
-    "mypy",
-    "pre-commit",
-    "datasets>=3",
-    "pyarrow",
-    "pytest",
-    "pytest-cov",
-    "ruff",
-    "types-PyYAML",
+    { include-group = "build" },
+    { include-group = "lint" },
+    { include-group = "test" },
+    { include-group = "type-check" },
+    { include-group = "uv" },
+    "pre-commit==4.7.0",
+    "pytest-cov==7.1.0",
 ]
 
 [tool.setuptools.package-data]

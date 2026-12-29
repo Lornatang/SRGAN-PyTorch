@@ -1,10 +1,10 @@
 # Development
 
-Use **Python 3.13** for development. Install the development and training extras in an isolated environment.
-Use [constraints-dev.txt](constraints-dev.txt) to match the tool versions in CI.
+Use **Python 3.13** and [pip 25.1 or newer](https://pip.pypa.io/en/stable/user_guide/#dependency-groups) in an isolated environment.
+Install the training extra and the `dev` dependency group from [pyproject.toml](pyproject.toml).
 
 ```shell
-python -m pip install -c constraints-dev.txt -e ".[train,dev]"
+python -m pip install --group dev -e ".[train]"
 ruff check .
 ruff format --check .
 mypy srgan
@@ -12,7 +12,8 @@ python -m pytest -q
 python -m build
 ```
 
-CI runs Ruff, mypy and the package build in separate Ubuntu jobs on Python 3.13. In parallel, pytest runs
+CI installs only the tool groups required by each job. The `dev` group includes those same groups plus pre-commit and pytest-cov.
+Ruff, mypy and the package build run in separate Ubuntu jobs on Python 3.13. In parallel, pytest runs
 on Ubuntu and Windows with Python 3.12 and 3.13. A new push cancels older runs for the same branch or pull request.
 
 The default suite uses synthetic Parquet snapshots, small networks and an injectable feature extractor.
