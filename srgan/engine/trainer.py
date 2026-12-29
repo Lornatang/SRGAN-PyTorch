@@ -33,13 +33,13 @@ from torch.utils.data import DataLoader, DistributedSampler
 from srgan.config import TRAIN_DIR, Config, load_config
 from srgan.data.dataset import TrainingDataset, build_training_data
 from srgan.losses.content_loss import ContentLoss
-from srgan.metrics.quality import load_lpips_model
+from srgan.metrics.quality import EvaluationResult, load_lpips_model
 from srgan.models.networks import Discriminator, Generator
-from srgan.utils.checkpoint import TrainingProgress, load_checkpoint, load_weights, save_checkpoint, save_weights
+from srgan.utils.checkpoint import TrainingProgress, TrainingRecords, load_checkpoint, load_weights, save_checkpoint, save_weights
 from srgan.utils.image import downsample_image
 
 from .evaluator import evaluate_batches
-from .runtime import log_epoch_metrics, save_run_metadata, use_training_device
+from .runtime import epoch_row, log_epoch_metrics, save_run_metadata, use_training_device
 
 
 class Trainer:
@@ -112,7 +112,10 @@ class Trainer:
             if self.compiled:
                 self.content.compile()
         self.perceptual = load_lpips_model(device) if config.evaluation.selection_metric == "lpips" else None
-        self.progress = load_checkpoint(resume, self.components, self.settings) if resume else TrainingProgress()
+        self.records = TrainingRecords()
+        self.progress = load_checkpoint(resume, self.components, self.settings, records=self.records) if resume else TrainingProgress()
+        if resume and self.primary:
+            self.records.publish(resume.parent, config.evaluation.selection_metric)
 
     def _register_model(self, name: str, model: Generator | Discriminator) -> tuple[Adam, nn.Module]:
         """Prepare a trainable network and register its checkpoint state.
@@ -224,24 +227,23 @@ class Trainer:
         self._finish_batch()
         return {name: value.detach() for name, value in losses.items()}
 
-    def _save_epoch(self, run: Path, metrics: dict[str, float], executor: ThreadPoolExecutor) -> Future[None] | None:
+    def _save_epoch(self, run: Path, metrics: EvaluationResult, executor: ThreadPoolExecutor) -> Future[None] | None:
         """Record common validation results and publish the epoch's artifacts.
 
         Args:
             run (Path): Experiment directory for portable weights and the full checkpoint.
-            metrics (dict[str, float]): Equally weighted benchmark means for PSNR, SSIM and optionally LPIPS.
+            metrics: Scores and counts for all benchmarks and their equal-weight means.
             executor (ThreadPoolExecutor): Single background checkpoint writer.
 
         Returns:
             Future[None] | None: Write to await on rank zero before saving another epoch.
         """
-        improved = self.progress.finish_epoch(**metrics)
-        if self.primary and improved:
-            paths = [Path(run, f"best_{name}.pt") for name in improved]
-            if self.config.evaluation.selection_metric in improved:
-                paths.append(Path(run, "best.pt"))
-            save_weights(paths[0], self.exported, copies=tuple(paths[1:]))
-        return save_checkpoint(Path(run, "last.pt"), self.progress, self.components, self.settings, executor=executor)
+        improved = self.progress.finish_epoch(**metrics["mean"])
+        if self.primary:
+            self.records.rows.append(epoch_row(self.progress, metrics))
+        return save_checkpoint(
+            Path(run, "last.pt"), self.progress, self.components, self.settings, executor=executor, records=self.records, improved=improved
+        )
 
     def train_epochs(self, training: DataLoader, validation: dict[str, list[dict]], run: Path) -> None:
         """Train through the target epoch and export the final networks.
@@ -258,12 +260,17 @@ class Trainer:
         with ExitStack() as stack:
             if self.cuda:
                 stack.callback(setattr, torch.backends.cudnn, "benchmark", torch.backends.cudnn.benchmark)
-            writer = None
+            writer = training_writer = None
             executor = stack.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="srgan-save"))
             if self.primary:
                 from torch.utils.tensorboard import SummaryWriter
 
-                writer = stack.enter_context(SummaryWriter(str(Path(run, "tensorboard"))))
+                # Training uses batch steps while validation uses epochs. Purge each timeline independently.
+                logs = Path(run, "tensorboard")
+                training_writer = stack.enter_context(SummaryWriter(str(Path(logs, "train")), purge_step=self.progress.step + 1))
+                writer = stack.enter_context(SummaryWriter(str(logs), purge_step=self.progress.epoch or None))
+                if self.records.rows:
+                    log_epoch_metrics(self.records.rows[-1], writer.add_scalar)
             pending = None
             while self.progress.epoch < cfg.epochs:
                 epoch = self.progress.epoch
@@ -282,10 +289,10 @@ class Trainer:
                         if self.world_size > 1:
                             dist.all_reduce(values)
                             values.div_(self.world_size)
-                        if writer is not None:
+                        if training_writer is not None:
                             scalars = dict(zip(losses, values.tolist(), strict=True))
                             for name, value in scalars.items():
-                                writer.add_scalar(f"train/{name}", value, self.progress.step)
+                                training_writer.add_scalar(f"train/{name}", value, self.progress.step)
                             print(f"Epoch {epoch + 1}/{cfg.epochs} batch {index + 1}/{len(training)} loss {scalars['generator']:.6f}")
                 if self.g_optimizer not in self.stepped:
                     raise RuntimeError("No generator updates completed in this epoch")
@@ -307,13 +314,13 @@ class Trainer:
                 metrics = evaluate_batches(
                     self.exported, validation, self.config, self.device, perceptual=self.perceptual, distributed=self.world_size > 1
                 )
-                if pending is not None:
+                if pending is not None and writer is not None:
                     pending.result()
-                pending = self._save_epoch(run, metrics["mean"], executor)
-                if writer is not None:
-                    log_epoch_metrics(run, self.progress, metrics, writer.add_scalar)
-            if pending is not None:
+                    log_epoch_metrics(self.records.rows[-1], writer.add_scalar)
+                pending = self._save_epoch(run, metrics, executor)
+            if pending is not None and writer is not None:
                 pending.result()
+                log_epoch_metrics(self.records.rows[-1], writer.add_scalar)
         if self.primary:
             save_weights(Path(run, "generator.pt"), self.exported)
             if self.discriminator is not None:
@@ -375,7 +382,7 @@ def train(
             run = Path(paths[0])
         if rank == 0:
             run.mkdir(parents=True, exist_ok=bool(checkpoint))
-            save_run_metadata(run, cfg, target, metadata, "inductor" if trainer.compiled else "eager")
+            save_run_metadata(run, cfg, target, metadata, "inductor" if trainer.compiled else "eager", trainer.progress.epoch)
         trainer.train_epochs(training, validation, run)
         if world_size > 1:
             dist.barrier()

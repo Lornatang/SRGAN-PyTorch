@@ -147,7 +147,7 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     fresh = replace(cfg, model=replace(cfg.model, initial_weights=None))
     run = train(fresh, device="cpu", output=tmp_path, features=features, initial_weights=cfg.model.initial_weights)
     first = torch.load(Path(run, "last.pt"), weights_only=True)
-    assert first["format"] == "srgan.training.v3"
+    assert first["format"] == "srgan.training.v4"
     assert first["settings"]["device_type"] == "cpu" and len(first["rank_rng"]) == 1
     assert first["progress"]["epoch"] == first["states"]["ema"]["n_averaged"] == 1
     assert first["states"]["generator_scheduler"]["last_epoch"] == 1
@@ -173,6 +173,10 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     extended = replace(fresh, train=replace(cfg.train, epochs=2))
     resumed = train(extended, resume=Path(run, "last.pt"), device="cpu", features=features)
     last = torch.load(Path(resumed, "last.pt"), weights_only=True)
+    assert load_config(Path(run, "config.yaml")) == cfg
+    events = [json.loads(line) for line in Path(run, "history.jsonl").read_text().splitlines()]
+    assert [event["resume_epoch"] for event in events] == [0, 1]
+    assert events[-1]["config"]["train"]["epochs"] == 2
     assert last["progress"]["epoch"] == last["progress"]["step"] == 2
     assert last["states"]["ema"]["n_averaged"] == last["states"]["generator_scheduler"]["last_epoch"] == 2
     if stage == "srgan":
@@ -182,6 +186,36 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     assert last["progress"]["best_psnr"] == max(first["progress"]["psnr"], last["progress"]["psnr"])
     assert len(Path(run, "metrics.csv").read_text().splitlines()) == 3
     assert any(not torch.equal(value, first["states"]["generator"][name]) for name, value in last["states"]["generator"].items() if "weight" in name)
+
+
+def test_resume_repairs_interrupted_epoch(sample_config, tmp_path, monkeypatch):
+    """Reconcile derived files with the last durable checkpoint after an interrupted save.
+
+    Args:
+        sample_config: Tiny one-epoch training recipe.
+        tmp_path: Isolated training output.
+        monkeypatch: Simulates a failed second checkpoint write.
+    """
+    from srgan.utils import checkpoint
+
+    run = train(sample_config, device="cpu", output=tmp_path)
+    best = Path(run, "best.pt")
+    original = best.read_bytes()
+    path = Path(run, "last.pt")
+    extended = replace(sample_config, train=replace(sample_config.train, epochs=2))
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpoint, "_save_payload", Mock(side_effect=OSError("disk full")))
+        with pytest.raises(OSError, match="disk full"):
+            train(extended, device="cpu", resume=path)
+    assert best.read_bytes() == original
+    csv_path = Path(run, "metrics.csv")
+    assert len(csv_path.read_text().splitlines()) == 2
+    assert torch.load(path, weights_only=True)["progress"]["epoch"] == 1
+    best.unlink()
+    csv_path.write_text("epoch\n2\n2\n")
+    train(extended, device="cpu", resume=path)
+    assert [row["epoch"] for row in csv.DictReader(csv_path.read_text().splitlines())] == ["1", "2"]
+    assert best.read_bytes() == Path(run, "best_psnr.pt").read_bytes()
 
 
 def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
@@ -194,7 +228,7 @@ def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
     cfg = make_srgan_config(sample_config)
     trainer = Trainer(cfg, CPU, features=nn.AvgPool2d(2), metadata={"sha256": "abc"})
     with ThreadPoolExecutor(max_workers=1) as executor:
-        trainer._save_epoch(tmp_path, {"psnr": 25, "ssim": 0.8}, executor).result()
+        trainer._save_epoch(tmp_path, {"mean": {"psnr": 25, "ssim": 0.8}, "datasets": {}}, executor).result()
     for features, digest in [(nn.Identity(), "abc"), (nn.AvgPool2d(2), "different")]:
         with pytest.raises(ValueError, match="configuration"):
             Trainer(cfg, CPU, Path(tmp_path, "last.pt"), features, metadata={"sha256": digest})
@@ -215,7 +249,7 @@ def test_checkpoint_selection_tracks_lpips_and_psnr_independently(sample_config,
         for i, (psnr, distance) in enumerate([(25, 0.3), (27, 0.4), (23, 0.2)]):
             with torch.no_grad():
                 trainer.exported.output.bias.fill_(i)
-            trainer._save_epoch(tmp_path, {"psnr": psnr, "ssim": 0.8, "lpips": distance}, executor).result()
+            trainer._save_epoch(tmp_path, {"mean": {"psnr": psnr, "ssim": 0.8, "lpips": distance}, "datasets": {}}, executor).result()
     for name, value in (("best", 2), ("best_psnr", 1), ("best_lpips", 2)):
         assert load_weights(Path(tmp_path, f"{name}.pt")).output.bias.eq(value).all()
 

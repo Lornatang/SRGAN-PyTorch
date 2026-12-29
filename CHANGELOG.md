@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover CSV history and best generators from v4 checkpoints after a failed write. Preserve original run metadata and record each launch.
+
 - Use all 4,891 ImageNet originals for training. Run SRResNet for 3,279 epochs and SRGAN for two 328-epoch phases.
 - Switched SRGAN to post-ReLU VGG19 features scaled by 1/12.75 and adversarial loss. Kept RGB in [0, 1] and EMA for validation and export.
 - Added `--initial-weights` for fine-tuning an SRResNet export. Fresh SRGAN runs require an initial generator.
@@ -10,7 +12,7 @@
 - Standardized internal names without aliases. Use `DatasetSource`, `TrainingConfig`, `BenchmarkDataset`, `TrainingProgress` and `EvaluationResult`.
 - Renamed internal helpers to describe their actions, including `build_training_data`, `evaluate_batches`, `compute_psnr_ssim` and `load_checkpoint`.
 - Moved implementations to named modules and removed forwarding imports from subpackages. The top-level Python API and CLI remain available.
-- Unified Parquet schema checks and cached complete validation batches. Training checkpoints always use the asynchronous v3 writer.
+- Unified Parquet schema checks and cached complete validation batches. Training checkpoints always use the asynchronous checkpoint writer.
 - Standardized on numbered Parquet shards in each snapshot's `data/` directory and removed the fixed ImageNet row count.
 - Batched bicubic downsampling on the training device and cached equal-size validation pairs on the CPU.
 - Enabled CUDA mixed precision, fused Adam, cuDNN tuning and compilation on supported devices. Removed training performance switches.
@@ -24,7 +26,7 @@
 - Moved clipping out of the generator so pixel loss retains gradients outside the display range.
 - Unified the SRResNet and SRGAN updates, skipped disabled networks and recorded successful optimizer updates separately from batches.
 - Added configurable prediction batches and tiled prediction. Image exports now round to the nearest 8-bit level.
-- Kept standalone v1 weights and introduced v3 training checkpoints with dataset, feature extractor, device and process count checks on resume.
+- Kept standalone v1 weights and introduced full training checkpoints with dataset, feature extractor, device and process count checks on resume.
 - Stabilized SSIM on flat patches and refreshed the Set5 and Set14 measurements.
 - Clipped bicubic training inputs to the RGB range and kept discriminator BatchNorm statistics fixed during generator updates.
 - Added per-image random crops and bicubic downsampling for training on full-resolution images of varying sizes.

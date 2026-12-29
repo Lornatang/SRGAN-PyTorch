@@ -73,8 +73,8 @@ def test_checkpoint_restores_metrics_optimizer_and_rng(tmp_path):
     progress.finish_epoch(32.0, 0.7)
     opt.param_groups[0]["lr"] = 1
     opt.step()
-    write, target, payload = executor.submit.call_args.args
-    write(target, payload)
+    write, *args = executor.submit.call_args.args
+    write(*args)
 
     restored = load_checkpoint(path, components, settings)
     torch.testing.assert_close(model.weight, weights)

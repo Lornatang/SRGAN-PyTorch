@@ -146,7 +146,7 @@ Tune throughput and memory use with the numeric settings below.
 | `data.workers` | 4 | Persistent loader processes per rank. Zero loads data in the training process |
 | `data.prefetch_factor` | 2 | Batches queued by each worker when workers are active |
 | `data.validation_batch_size` | 8 | Maximum number of equal-size validation pairs per rank |
-| `train.log_interval` | 100 | Steps between reports, starting at the first step of each epoch |
+| `train.log_interval` | 100 | Log global step 1 and every multiple of this interval |
 
 CUDA training uses pinned host batches, channels-last convolutions, mixed precision with gradient scaling
 and fused Adam. cuDNN tunes the fixed training shapes. On CUDA devices with compute capability 7.0 or
@@ -187,7 +187,8 @@ Each fresh run creates `results/train/<recipe-name>/<timestamp>/`.
 
 | File | Contents |
 | --- | --- |
-| `config.yaml`, `environment.json` | Recipe, Python, libraries, device, backend, precision, optimizer, rank count and Git revision |
+| `config.yaml`, `environment.json` | Original recipe and environment, including the Git revision when available |
+| `history.jsonl` | One UTC timestamp, starting epoch, resolved configuration and environment per launch |
 | `data.json` | Training and benchmark sources, splits, resolved revisions, shard hashes and image counts |
 | `metrics.csv`, `tensorboard/` | Epoch scores, optimizer update counts in CSV and training losses in TensorBoard |
 | `best.pt` | Generator selected by the configured metric |
@@ -197,19 +198,20 @@ Each fresh run creates `results/train/<recipe-name>/<timestamp>/`.
 
 `step` counts processed batches. `generator_updates` and `discriminator_updates` count successful optimizer
 steps, which may differ when AMP skips an update. The inference files retain the `srgan.weights.v1` format.
-When several best files improve together, the trainer serializes the generator once and copies the result.
-A single background writer saves an independent CPU snapshot of `last.pt` and replaces the previous file
-atomically. Allow host memory for one full snapshot. The trainer waits for the pending write before the
-next save and before returning.
-
-Full `srgan.training.v3` checkpoints now record the process count, device type and random state per rank.
-Checkpoints from earlier training code lack these settings. Use an exported generator as `model.initial_weights`
-to start a fresh run with the new recipes.
+A single background writer commits the CPU snapshot to `last.pt` by atomic replacement before updating best weights
+and CSV rows. The `srgan.training.v4` snapshot includes per-rank random states, the history of validation rows and
+up to two best generator snapshots. Allow extra host and disk space for these snapshots. The trainer checks the
+pending write before saving another epoch and before returning.
 
 ## Resume
 
 Set `train.epochs` to the desired total, above the number of completed epochs. Replace `RUN` with the
-timestamp. Resuming after an interruption repeats any unfinished epoch.
+timestamp. Resuming after an interruption repeats any unfinished epoch. The checkpoint restores the CSV and
+best weights, including a missing or partially written export. TensorBoard tracks training by global batch step
+and validation by epoch in separate timelines. Resume discards stale events beyond the recovery point.
+
+The original recipe, environment and data manifest are preserved. Each launch appends to history.jsonl.
+To extend a finished run, edit a copy of the original recipe and supply its path to the resume command.
 
 ```shell
 srgan train --config results/train/srgan-x4/RUN/config.yaml --resume results/train/srgan-x4/RUN/last.pt

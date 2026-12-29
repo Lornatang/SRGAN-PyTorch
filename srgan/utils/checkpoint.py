@@ -11,10 +11,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
+import csv
 import random
 from concurrent.futures import Executor, Future
 from copy import copy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from shutil import copyfile
 from typing import Any
@@ -27,7 +28,7 @@ from srgan.models.networks import Discriminator, Generator
 from .files import stage_output_file
 
 WEIGHTS_FORMAT = "srgan.weights.v1"
-TRAINING_FORMAT = "srgan.training.v3"
+TRAINING_FORMAT = "srgan.training.v4"
 MODELS: dict[str, type[Generator] | type[Discriminator]] = {"generator": Generator, "discriminator": Discriminator}
 
 
@@ -83,15 +84,54 @@ class TrainingProgress:
         return improved
 
 
-def _save_payload(path: Path, payload: dict) -> None:
+def _save_payload(path: Path, payload: dict, *, copies: tuple[Path, ...] = ()) -> None:
     """Publish a complete file only after serialization succeeds.
 
     Args:
         path (Path): Destination file.
         payload (dict): Tensors and primitive metadata.
+        copies: Additional destinations for identical bytes.
     """
     with stage_output_file(path) as temporary:
         torch.save(payload, temporary)
+    for destination in copies:
+        with stage_output_file(destination) as temporary:
+            copyfile(path, temporary)
+
+
+@dataclass
+class TrainingRecords:
+    """Keep the committed metric rows and best generator snapshots together.
+
+    Attributes:
+        rows: One immutable row per completed epoch.
+        best: Portable CPU weights indexed by the metric that selected them.
+    """
+
+    rows: list[dict] = field(default_factory=list)
+    best: dict[str, dict] = field(default_factory=dict)
+
+    def publish(self, run: Path, selection: str, improved: list[str] | None = None) -> None:
+        """Publish derived files after committing last.pt, or rebuild them on resume.
+
+        Args:
+            run: Experiment directory.
+            selection: Metric selecting best.pt.
+            improved: Newly improved metrics. Omit to restore every best file and the entire CSV.
+        """
+        for metric in self.best if improved is None else improved:
+            copies = (Path(run, "best.pt"),) if selection == metric else ()
+            _save_payload(Path(run, f"best_{metric}.pt"), self.best[metric], copies=copies)
+        if self.rows:
+            path = Path(run, "metrics.csv")
+            if improved is None or len(self.rows) == 1:
+                with stage_output_file(path) as temporary, temporary.open("w", newline="", encoding="utf-8") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=list(self.rows[0]))
+                    writer.writeheader()
+                    writer.writerows(self.rows)
+            else:
+                with path.open("a", newline="", encoding="utf-8") as handle:
+                    csv.DictWriter(handle, fieldnames=list(self.rows[0])).writerow(self.rows[-1])
 
 
 def save_weights(path: Path, model: Generator | Discriminator, *, copies: tuple[Path, ...] = ()) -> None:
@@ -103,10 +143,8 @@ def save_weights(path: Path, model: Generator | Discriminator, *, copies: tuple[
         copies (tuple[Path, ...], optional): Additional names for the same serialized weights.
     """
     kind = "generator" if isinstance(model, Generator) else "discriminator"
-    _save_payload(path, {"format": WEIGHTS_FORMAT, "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()})
-    for destination in copies:
-        with stage_output_file(destination) as temporary:
-            copyfile(path, temporary)
+    payload = {"format": WEIGHTS_FORMAT, "kind": kind, "architecture": model.architecture, "parameters": model.state_dict()}
+    _save_payload(path, payload, copies=copies)
 
 
 def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminator:
@@ -151,7 +189,30 @@ def _copy_to_cpu(value: Any) -> Any:
     return value
 
 
-def save_checkpoint(path: Path, progress: TrainingProgress, components: dict, settings: dict, *, executor: Executor) -> Future[None] | None:
+def _commit_epoch(path: Path, payload: dict, improved: list[str]) -> None:
+    """Write the recovery point before updating any derived files.
+
+    Args:
+        path: Full checkpoint destination.
+        payload: Independent CPU snapshot.
+        improved: Metrics whose best weights changed in this epoch.
+    """
+    _save_payload(path, payload)
+    if payload["rows"]:
+        records = TrainingRecords(payload["rows"], payload["best"])
+        records.publish(path.parent, payload["settings"]["evaluation"]["selection_metric"], improved)
+
+
+def save_checkpoint(
+    path: Path,
+    progress: TrainingProgress,
+    components: dict,
+    settings: dict,
+    *,
+    executor: Executor,
+    records: TrainingRecords | None = None,
+    improved: list[str] | None = None,
+) -> Future[None] | None:
     """Collect random streams and publish one consistent epoch snapshot on rank zero.
 
     Args:
@@ -160,6 +221,8 @@ def save_checkpoint(path: Path, progress: TrainingProgress, components: dict, se
         components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
         settings (dict): Training settings that must agree on resume.
         executor (Executor): Background writer for an independent host snapshot.
+        records: Epoch metrics and best snapshots for the current run.
+        improved: Metrics whose best weights changed this epoch.
 
     Returns:
         Future[None] | None: Pending write on the primary rank, or None on other ranks.
@@ -184,16 +247,28 @@ def save_checkpoint(path: Path, progress: TrainingProgress, components: dict, se
     if cuda:
         # Wait once for all nonblocking copies before the writer reads host memory.
         torch.cuda.current_stream().synchronize()
-    return executor.submit(_save_payload, path, snapshot)
+    records = records or TrainingRecords()
+    if improved:
+        states = snapshot["states"]
+        parameters = states["generator"]
+        if "ema" in states:
+            parameters = {key.removeprefix("module."): value for key, value in states["ema"].items() if key.startswith("module.")}
+        weights = {"format": WEIGHTS_FORMAT, "kind": "generator", "architecture": components["generator"].architecture, "parameters": parameters}
+        records.best.update(dict.fromkeys(improved, weights))
+    # Rows and CPU tensors are immutable after capture. Only the containers need copying.
+    snapshot["rows"] = records.rows.copy()
+    snapshot["best"] = records.best.copy()
+    return executor.submit(_commit_epoch, path, snapshot, improved or [])
 
 
-def load_checkpoint(path: Path, components: dict, settings: dict) -> TrainingProgress:
+def load_checkpoint(path: Path, components: dict, settings: dict, *, records: TrainingRecords | None = None) -> TrainingProgress:
     """Restore all components and random streams together.
 
     Args:
         path (Path): Full training checkpoint.
         components (dict): Objects to update in place.
         settings (dict): Expected training settings.
+        records: Destination for the committed history and best generators on rank zero.
 
     Returns:
         TrainingProgress: State at the last completed epoch.
@@ -212,6 +287,9 @@ def load_checkpoint(path: Path, components: dict, settings: dict) -> TrainingPro
     for name, component in components.items():
         component.load_state_dict(data["states"][name])
     rank = dist.get_rank() if settings["world_size"] > 1 else 0
+    if records is not None and rank == 0:
+        records.rows = data["rows"]
+        records.best = data["best"]
     rng = data["rank_rng"][rank]
     random.setstate(rng["python"])
     torch.set_rng_state(rng["torch"])

@@ -11,7 +11,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ==============================================================================
-import csv
 import json
 import os
 import platform
@@ -19,6 +18,7 @@ import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
+from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 
@@ -29,6 +29,7 @@ import yaml
 from srgan.config import Config
 from srgan.metrics.quality import EvaluationResult
 from srgan.utils.checkpoint import TrainingProgress
+from srgan.utils.files import stage_output_file
 
 
 def resolve_device(name: str) -> torch.device:
@@ -87,7 +88,7 @@ def use_training_device(name: str) -> Iterator[torch.device]:
                 dist.destroy_process_group()
 
 
-def save_run_metadata(run: Path, config: Config, device: torch.device, metadata: dict, backend: str) -> None:
+def save_run_metadata(run: Path, config: Config, device: torch.device, metadata: dict, backend: str, epoch: int) -> None:
     """Write the resolved recipe, runtime environment and data provenance.
 
     Args:
@@ -96,6 +97,7 @@ def save_run_metadata(run: Path, config: Config, device: torch.device, metadata:
         device (torch.device): Resolved training device.
         metadata (dict): Training and benchmark sources, revisions, shard hashes and counts.
         backend (str): Training execution backend selected for this device.
+        epoch: Number of already committed epochs, zero for a new run.
     """
     environment = {
         "python": platform.python_version(),
@@ -113,33 +115,52 @@ def save_run_metadata(run: Path, config: Config, device: torch.device, metadata:
     root = Path(__file__).resolve().parents[2]
     if Path(root, ".git").exists():
         try:
-            environment["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=root, timeout=5).strip()
+            environment["commit"] = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], text=True, cwd=root, timeout=5, stderr=subprocess.DEVNULL
+            ).strip()
         except (OSError, subprocess.SubprocessError):
             environment["commit"] = None
-    for name, payload in (("data", metadata), ("environment", environment)):
-        Path(run, f"{name}.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    Path(run, "config.yaml").write_text(yaml.safe_dump(asdict(config), sort_keys=False), encoding="utf-8")
+    recipe = asdict(config)
+    if epoch == 0:
+        for name, payload in (("data", metadata), ("environment", environment)):
+            with stage_output_file(Path(run, f"{name}.json")) as temporary:
+                temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        with stage_output_file(Path(run, "config.yaml")) as temporary:
+            temporary.write_text(yaml.safe_dump(recipe, sort_keys=False), encoding="utf-8")
+    event = {"time": datetime.now(UTC).isoformat(), "resume_epoch": epoch, "config": recipe, "environment": environment}
+    with Path(run, "history.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event) + "\n")
 
 
-def log_epoch_metrics(run: Path, progress: TrainingProgress, evaluation: EvaluationResult, add_scalar: Callable[[str, float, int], None]) -> None:
-    """Report the same validation scores to the console, TensorBoard and CSV.
+def epoch_row(progress: TrainingProgress, evaluation: EvaluationResult) -> dict:
+    """Flatten progress and per-dataset results into one checkpoint and CSV row.
 
     Args:
-        run (Path): Experiment directory.
-        progress (TrainingProgress): Completed epoch, dataset averages and running best scores.
-        evaluation (EvaluationResult): Per-dataset scores and their equally weighted means.
-        add_scalar (Callable): Log a metric tag, its value and the completed epoch.
+        progress: Updated counters and best scores.
+        evaluation: Per-dataset scores and their equal-weight mean.
+
+    Returns:
+        Flat fields for one completed epoch.
     """
     row = asdict(progress)
-    for name, scores in [*evaluation["datasets"].items(), (None, evaluation["mean"])]:
-        for metric, value in scores.items():
-            key = f"{name}/{metric}" if name else metric
-            row[key] = value
-            add_scalar(f"validation/{key}", value, progress.epoch)
-        values = " ".join(f"{key} {value:.6f}" for key, value in scores.items())
-        print(f"Epoch {progress.epoch} {name or 'Mean'} {values}")
-    with Path(run, "metrics.csv").open("a", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(row))
-        if handle.tell() == 0:
-            writer.writeheader()
-        writer.writerow(row)
+    for name, scores in evaluation["datasets"].items():
+        row.update({f"{name}/{key}": value for key, value in scores.items()})
+    return row
+
+
+def log_epoch_metrics(row: dict, add_scalar: Callable[[str, float, int], None]) -> None:
+    """Log committed validation metrics to the console and TensorBoard.
+
+    Args:
+        row: Flattened result for one epoch.
+        add_scalar: TensorBoard scalar writer.
+    """
+    groups: dict[str, list[str]] = {}
+    for key, value in row.items():
+        if value is None or ("/" not in key and key not in ("psnr", "ssim", "lpips")):
+            continue
+        add_scalar(f"validation/{key}", value, row["epoch"])
+        name, _, metric = key.rpartition("/")
+        groups.setdefault(name or "Mean", []).append(f"{metric} {value:.6f}")
+    for name, values in groups.items():
+        print(f"Epoch {row['epoch']} {name} {' '.join(values)}")
