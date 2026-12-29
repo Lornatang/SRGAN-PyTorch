@@ -1,16 +1,19 @@
 # Development
 
-Use **Python 3.13** for development. CI tests both supported versions, Python 3.12 and 3.13, on Linux and Windows.
-Install the development and training extras in an isolated environment.
+Use **Python 3.13** for development. Install the development and training extras in an isolated environment.
+Use [constraints-dev.txt](constraints-dev.txt) to match the tool versions in CI.
 
 ```shell
-python -m pip install -e ".[train,dev]"
+python -m pip install -c constraints-dev.txt -e ".[train,dev]"
 ruff check .
 ruff format --check .
 mypy srgan
 python -m pytest -q
 python -m build
 ```
+
+CI runs Ruff, mypy and the package build in separate Ubuntu jobs on Python 3.13. In parallel, pytest runs
+on Ubuntu and Windows with Python 3.12 and 3.13. A new push cancels older runs for the same branch or pull request.
 
 The default suite uses synthetic Parquet snapshots, small networks and an injectable feature extractor.
 It uses no public weights or external services. On Linux with Gloo, it also launches a local two-process CPU run.
