@@ -17,7 +17,7 @@ import platform
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -55,15 +55,40 @@ def resolve_device(name: str) -> torch.device:
     return device
 
 
+@dataclass(frozen=True)
+class TrainingContext:
+    """Identify one process in a training run.
+
+    Attributes:
+        device: Device bound to this process.
+        rank: Global process index.
+        world_size: Number of processes sharing a training batch.
+    """
+
+    device: torch.device
+    rank: int = 0
+    world_size: int = 1
+
+    @property
+    def distributed(self) -> bool:
+        """Whether multiple processes share this run."""
+        return self.world_size > 1
+
+    @property
+    def is_main_process(self) -> bool:
+        """Whether this process writes shared experiment files."""
+        return self.rank == 0
+
+
 @contextmanager
-def training_context(name: str) -> Iterator[torch.device]:
+def training_context(name: str) -> Iterator[TrainingContext]:
     """Select a local device and own only process groups started here.
 
     Args:
         name (str): Requested device. Under torchrun each CUDA process uses LOCAL_RANK.
 
     Yields:
-        torch.device: Device bound to the current training process.
+        TrainingContext: Device and process identity after distributed initialization.
 
     Raises:
         ValueError: If the requested CUDA index conflicts with the local rank.
@@ -82,23 +107,25 @@ def training_context(name: str) -> Iterator[torch.device]:
         if own_group:
             dist.init_process_group(backend="nccl" if device.type == "cuda" else "gloo")
         try:
-            yield device
+            rank = dist.get_rank() if world_size > 1 else 0
+            yield TrainingContext(device, rank, world_size)
         finally:
             if own_group:
                 dist.destroy_process_group()
 
 
-def save_run_metadata(run: Path, config: Config, device: torch.device, metadata: dict, backend: str, epoch: int) -> None:
+def save_run_metadata(run: Path, config: Config, context: TrainingContext, metadata: dict, backend: str, epoch: int) -> None:
     """Write the resolved recipe, runtime environment and data provenance.
 
     Args:
         run (Path): Existing directory for the experiment.
         config (Config): Recipe with defaults applied.
-        device (torch.device): Resolved training device.
+        context: Device and process identity for this run.
         metadata (dict): Training and benchmark sources, revisions, shard hashes and counts.
         backend (str): Training execution backend selected for this device.
         epoch: Number of already committed epochs, zero for a new run.
     """
+    device = context.device
     environment = {
         "python": platform.python_version(),
         "torch": str(torch.__version__),
@@ -109,7 +136,7 @@ def save_run_metadata(run: Path, config: Config, device: torch.device, metadata:
         "training_backend": backend,
         "precision": "amp-fp16" if device.type == "cuda" else "fp32",
         "optimizer": "fused Adam" if device.type == "cuda" else "Adam",
-        "world_size": dist.get_world_size() if dist.is_initialized() else 1,
+        "world_size": context.world_size,
         "gpu": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
     }
     root = Path(__file__).resolve().parents[2]

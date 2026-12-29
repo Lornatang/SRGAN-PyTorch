@@ -19,6 +19,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from srgan.engine.runtime import TrainingContext
 from srgan.engine.trainer import Trainer
 from srgan.models.networks import Discriminator, Generator
 from srgan.utils import files
@@ -39,7 +40,7 @@ def test_weights_round_trip_both_model_types(tmp_path, kind):
     save_weights(path, model)
     assert set(torch.load(path, weights_only=True)) == {"kind", "architecture", "parameters"}
     with pytest.raises(ValueError, match="configuration"):
-        load_checkpoint(path, {}, {})
+        load_checkpoint(path, {}, {}, rank=0)
     loaded = load_weights(path, kind)
     size = 8 if kind == "generator" else 96
     inputs = torch.rand(1, 3, size, size)
@@ -55,7 +56,7 @@ def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
         tmp_path: Temporary checkpoint directory.
         sample_config: Small CPU training recipe.
     """
-    trainer = Trainer(sample_config, torch.device("cpu"))
+    trainer = Trainer(sample_config, TrainingContext(torch.device("cpu")))
     lr, gt = torch.rand(1, 3, 16, 16), torch.rand(1, 3, 32, 32)
     trainer.train_batch(lr, gt)
     weights = trainer.generator.output.weight.detach().clone()
@@ -71,7 +72,7 @@ def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
     write, *args = executor.submit.call_args.args
     write(*args)
 
-    restored = Trainer(sample_config, torch.device("cpu"), resume=path)
+    restored = Trainer(sample_config, TrainingContext(torch.device("cpu")), resume=path)
     weight = restored.generator.output.weight
     torch.testing.assert_close(weight, weights)
     assert restored.generator_optimizer.state[weight]["step"] == 1
@@ -81,13 +82,13 @@ def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
     torch.testing.assert_close(torch.rand(2), sample[1])
     for change in ({"world_size": 2}, {"device_type": "cuda"}):
         with pytest.raises(ValueError, match="configuration"):
-            load_checkpoint(path, trainer.components, trainer.settings | change)
+            load_checkpoint(path, trainer.components, trainer.settings | change, rank=0)
 
     snapshot = torch.load(path, weights_only=True)
     for change in ({"rows": []}, {"rows": snapshot["rows"] * 2}, {"best": {}}):
         torch.save(snapshot | change, path)
         with pytest.raises(ValueError, match="configuration"):
-            load_checkpoint(path, trainer.components, trainer.settings)
+            load_checkpoint(path, trainer.components, trainer.settings, rank=0)
 
 
 def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):

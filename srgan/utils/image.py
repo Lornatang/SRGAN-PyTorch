@@ -19,6 +19,8 @@ import cv2
 import numpy as np
 import torch
 
+from srgan.config import validate_scale
+
 
 def bgr_to_tensor(bgr: np.ndarray | Path, *, normalize: bool = True) -> torch.Tensor:
     """Convert a BGR array or image file to a CHW RGB tensor.
@@ -129,8 +131,9 @@ def bicubic_downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
     Raises:
         ValueError: If the factor is unsupported or does not divide both spatial dimensions.
     """
-    if scale not in (2, 4, 8) or any(side % scale for side in image.shape[-2:]):
-        raise ValueError("Training image dimensions must be divisible by scale (2, 4 or 8)")
+    validate_scale(scale)
+    if any(side % scale for side in image.shape[-2:]):
+        raise ValueError("Training image dimensions must be divisible by scale")
     # Filtering the last axis after each transpose restores the original axis order.
     for _ in range(2):
         image = image.transpose(-2, -1)

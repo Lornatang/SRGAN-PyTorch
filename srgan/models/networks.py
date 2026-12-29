@@ -14,6 +14,8 @@
 import torch
 from torch import nn
 
+from srgan.config import validate_scale
+
 
 class ResidualBlock(nn.Module):
     """Add a learned residual to the input without changing its shape."""
@@ -68,8 +70,7 @@ class Generator(nn.Module):
             ValueError: If the scale is not 2, 4 or 8.
         """
         super().__init__()
-        if scale not in (2, 4, 8):
-            raise ValueError("scale must be 2, 4 or 8")
+        validate_scale(scale)
         self.architecture = dict(scale=scale, channels=channels, blocks=blocks)
         self.head = nn.Sequential(nn.Conv2d(3, channels, 9, padding=4), nn.PReLU())
         self.trunk = nn.Sequential(*(ResidualBlock(channels) for _ in range(blocks)))

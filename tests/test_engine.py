@@ -30,12 +30,13 @@ from torch import nn
 
 from srgan import Predictor, evaluate, load_config, train
 from srgan.config import LossConfig
+from srgan.engine.runtime import TrainingContext
 from srgan.engine.trainer import Trainer
 from srgan.models.networks import Generator
 from srgan.utils.checkpoint import load_weights, save_weights
 from srgan.utils.image import bgr_to_tensor, tensor_to_bgr
 
-CPU = torch.device("cpu")
+CPU = TrainingContext(torch.device("cpu"))
 
 
 def make_srgan_config(sample_config):
@@ -122,7 +123,7 @@ def test_trainer_skips_fused_adam_and_ema_on_overflow(sample_config):
     Args:
         sample_config (Config): Small generator with an active moving average.
     """
-    trainer = Trainer(sample_config, torch.device("cuda"))
+    trainer = Trainer(sample_config, TrainingContext(torch.device("cuda")))
     parameter = next(trainer.generator.parameters())
     for factor in (float("inf"), 1.0, float("inf")):
         trainer._optimize(parameter.sum() * factor, trainer.generator_optimizer)

@@ -224,6 +224,7 @@ def save_checkpoint(
     settings: dict,
     *,
     executor: Executor,
+    rank: int,
     records: TrainingRecords,
     improved: list[str],
     report: Callable[[dict], None] | None = None,
@@ -235,6 +236,7 @@ def save_checkpoint(
         progress (TrainingProgress): Epoch, step and validation history.
         components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
         settings (dict): Training settings that must agree on resume.
+        rank: Global rank contributing its random state.
         executor (Executor): Background writer for an independent host snapshot.
         records: Epoch metrics and best snapshots for the current run.
         improved: Metrics whose best weights changed this epoch.
@@ -248,7 +250,7 @@ def save_checkpoint(
     world_size = settings["world_size"]
     streams: list[Any] | None = [rng]
     if world_size > 1:
-        streams = [None] * world_size if dist.get_rank() == 0 else None
+        streams = [None] * world_size if rank == 0 else None
         dist.gather_object(rng, streams, dst=0)
         if streams is None:
             return None
@@ -275,13 +277,14 @@ def save_checkpoint(
     return executor.submit(_write_checkpoint, path, snapshot, improved, report)
 
 
-def load_checkpoint(path: Path, components: dict, settings: dict) -> tuple[TrainingProgress, TrainingRecords]:
+def load_checkpoint(path: Path, components: dict, settings: dict, *, rank: int) -> tuple[TrainingProgress, TrainingRecords]:
     """Restore all components and random streams together.
 
     Args:
         path (Path): Full training checkpoint.
         components (dict): Objects to update in place.
         settings (dict): Expected training settings.
+        rank: Global rank whose random state should be restored.
 
     Returns:
         Progress at the last completed epoch and its records. Only rank zero keeps the history.
@@ -308,7 +311,6 @@ def load_checkpoint(path: Path, components: dict, settings: dict) -> tuple[Train
     progress = TrainingProgress(**data["progress"])
     for name, component in components.items():
         component.load_state_dict(data["states"][name])
-    rank = dist.get_rank() if settings["world_size"] > 1 else 0
     records = TrainingRecords(data["rows"], data["best"]) if rank == 0 else TrainingRecords()
     rng = data["rank_rng"][rank]
     random.setstate(rng["python"])

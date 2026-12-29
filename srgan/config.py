@@ -17,8 +17,37 @@ from pathlib import Path
 
 import yaml
 
+SUPPORTED_SCALES = (2, 4, 8)
 PRETRAINED_DIR = Path("results", "pretrained_models")
 TRAIN_DIR = Path("results", "train")
+
+
+def validate_scale(scale: int) -> None:
+    """Check a super-resolution factor before building a model or resizing.
+
+    Args:
+        scale: Requested integer magnification.
+
+    Raises:
+        ValueError: If the scale is unsupported.
+    """
+    if type(scale) is not int or scale not in SUPPORTED_SCALES:
+        raise ValueError(f"scale must be one of {SUPPORTED_SCALES}")
+
+
+def _validate_int(name: str, value: int, minimum: int = 1) -> None:
+    """Require an integer in range and reject booleans.
+
+    Args:
+        name: Configuration field to report.
+        value: Field value to check.
+        minimum: Inclusive lower bound.
+
+    Raises:
+        ValueError: If the value is not an integer or is below the minimum.
+    """
+    if type(value) is not int or value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")
 
 
 @dataclass(frozen=True)
@@ -75,8 +104,8 @@ class BenchmarkSource(DatasetSource):
         super().__post_init__()
         if not isinstance(self.degradation, str) or not self.degradation.strip():
             raise ValueError("Expected a degradation label")
-        if self.expected_count is not None and (type(self.expected_count) is not int or self.expected_count < 1):
-            raise ValueError("expected_count must be a positive integer")
+        if self.expected_count is not None:
+            _validate_int("expected_count", self.expected_count)
 
 
 @dataclass(frozen=True)
@@ -96,6 +125,16 @@ class ModelConfig:
     channels: int = 64
     blocks: int = 16
     initial_weights: str | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the stage, network dimensions and optional starting weights."""
+        if self.stage not in ("srresnet", "srgan"):
+            raise ValueError("model.stage must be srresnet or srgan")
+        validate_scale(self.scale)
+        _validate_int("channels", self.channels)
+        _validate_int("blocks", self.blocks)
+        if self.initial_weights is not None and (not isinstance(self.initial_weights, str) or not self.initial_weights.strip()):
+            raise ValueError("Invalid initial_weights")
 
 
 @dataclass(frozen=True)
@@ -118,6 +157,16 @@ class DataConfig:
     prefetch_factor: int = 2
     validation_batch_size: int = 8
 
+    def __post_init__(self) -> None:
+        """Validate the training source, patch dimensions and loader settings."""
+        if not isinstance(self.train, DatasetSource):
+            raise ValueError("Provide a training source")
+        _validate_int("patch_size", self.patch_size)
+        _validate_int("batch_size", self.batch_size)
+        _validate_int("workers", self.workers, minimum=0)
+        _validate_int("prefetch_factor", self.prefetch_factor)
+        _validate_int("validation_batch_size", self.validation_batch_size)
+
 
 @dataclass(frozen=True)
 class TrainingConfig:
@@ -137,6 +186,16 @@ class TrainingConfig:
     ema_buffers: bool = False
     log_interval: int = 100
 
+    def __post_init__(self) -> None:
+        """Validate epoch counts, logging frequency and EMA settings."""
+        _validate_int("epochs", self.epochs)
+        _validate_int("seed", self.seed, minimum=0)
+        _validate_int("log_interval", self.log_interval)
+        if self.ema_decay is not None and (type(self.ema_decay) not in (int, float) or not 0 <= self.ema_decay < 1):
+            raise ValueError("ema_decay must be in [0, 1) or null")
+        if type(self.ema_buffers) is not bool:
+            raise ValueError("ema_buffers must be true or false")
+
 
 @dataclass(frozen=True)
 class OptimizerConfig:
@@ -154,6 +213,14 @@ class OptimizerConfig:
     milestones: tuple[int, ...] = ()
     gamma: float = 0.1
 
+    def __post_init__(self) -> None:
+        """Require positive Adam parameters and learning rate schedule values."""
+        for name, value in (("lr", self.lr), ("eps", self.eps), ("gamma", self.gamma)):
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise ValueError(f"Invalid {name}")
+        for epoch in self.milestones:
+            _validate_int("milestones", epoch)
+
 
 @dataclass(frozen=True)
 class LossConfig:
@@ -169,6 +236,12 @@ class LossConfig:
     content: float = 0.0
     adversarial: float = 0.0
 
+    def __post_init__(self) -> None:
+        """Require finite, nonnegative loss coefficients."""
+        for name, value in asdict(self).items():
+            if type(value) not in (int, float) or not isfinite(value) or value < 0:
+                raise ValueError(f"Invalid {name}")
+
 
 @dataclass(frozen=True)
 class EvaluationConfig:
@@ -183,6 +256,17 @@ class EvaluationConfig:
     benchmarks: tuple[BenchmarkSource, ...]
     selection_metric: str = "psnr"
     y_only: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate benchmark identities, metric selection and color mode."""
+        if not self.benchmarks or not all(isinstance(source, BenchmarkSource) for source in self.benchmarks):
+            raise ValueError("Provide at least one benchmark")
+        if len({source.name.casefold() for source in self.benchmarks}) != len(self.benchmarks):
+            raise ValueError("Benchmarks must have unique names")
+        if self.selection_metric not in ("psnr", "lpips"):
+            raise ValueError("selection_metric must be psnr or lpips")
+        if type(self.y_only) is not bool:
+            raise ValueError("y_only must be true or false")
 
 
 @dataclass(frozen=True)
@@ -206,54 +290,14 @@ class Config:
     loss: LossConfig = LossConfig()
 
     def __post_init__(self) -> None:
-        """Check individual fields and constraints across recipe sections.
-
-        Raises:
-            ValueError: If a setting is invalid, the scale does not divide the patch size,
-                or the loss weights are incompatible with the selected training stage.
-        """
-        model, data, training = self.model, self.data, self.train
-        optimizer, loss, evaluation = self.optimizer, self.loss, self.evaluation
-        if model.stage not in ("srresnet", "srgan"):
-            raise ValueError("model.stage must be srresnet or srgan")
-        if model.initial_weights is not None and (not isinstance(model.initial_weights, str) or not model.initial_weights.strip()):
-            raise ValueError("Invalid initial_weights")
-        for obj, fields in (
-            (model, ("scale", "channels", "blocks")),
-            (data, ("patch_size", "batch_size", "workers", "prefetch_factor", "validation_batch_size")),
-            (training, ("epochs", "seed", "log_interval")),
-        ):
-            for name in fields:
-                value = getattr(obj, name)
-                minimum = 0 if name in ("workers", "seed") else 1
-                if type(value) is not int or value < minimum:
-                    raise ValueError(f"{name} must be an integer >= {minimum}")
-        if model.scale not in (2, 4, 8) or data.patch_size % model.scale:
-            raise ValueError("scale must be 2, 4 or 8 and divide patch_size")
-        if (
-            not isinstance(data.train, DatasetSource)
-            or not evaluation.benchmarks
-            or not all(isinstance(src, BenchmarkSource) for src in evaluation.benchmarks)
-        ):
-            raise ValueError("Provide a training source and at least one benchmark")
-        if len({src.name.casefold() for src in evaluation.benchmarks}) != len(evaluation.benchmarks):
-            raise ValueError("Benchmarks must have unique names")
-        for name, value in {**asdict(loss), "lr": optimizer.lr, "eps": optimizer.eps, "gamma": optimizer.gamma}.items():
-            if type(value) not in (int, float) or not isfinite(value) or value < 0 or (value == 0 and name in ("lr", "eps", "gamma")):
-                raise ValueError(f"Invalid {name}")
-        if model.stage == "srresnet" and (not loss.pixel or loss.content or loss.adversarial):
+        """Check patch size and loss constraints shared across recipe sections."""
+        if self.data.patch_size % self.model.scale:
+            raise ValueError("patch_size must be divisible by scale")
+        loss = self.loss
+        if self.model.stage == "srresnet" and (not loss.pixel or loss.content or loss.adversarial):
             raise ValueError("SRResNet requires only a positive pixel loss")
-        if model.stage == "srgan" and (loss.pixel or not loss.content or not loss.adversarial):
+        if self.model.stage == "srgan" and (loss.pixel or not loss.content or not loss.adversarial):
             raise ValueError("SRGAN requires VGG and adversarial losses only")
-        if training.ema_decay is not None and (type(training.ema_decay) not in (int, float) or not 0 <= training.ema_decay < 1):
-            raise ValueError("ema_decay must be in [0, 1) or null")
-        if any(type(step) is not int or step < 1 for step in optimizer.milestones):
-            raise ValueError("milestones must contain positive epoch numbers")
-        for name, value in (("ema_buffers", training.ema_buffers), ("y_only", evaluation.y_only)):
-            if type(value) is not bool:
-                raise ValueError(f"{name} must be true or false")
-        if evaluation.selection_metric not in ("psnr", "lpips"):
-            raise ValueError("selection_metric must be psnr or lpips")
 
     @property
     def name(self) -> str:

@@ -33,7 +33,6 @@ class _ParquetDataset(Dataset):
     """Read a complete split of numbered Parquet shards into memory-mapped Arrow tables."""
 
     columns: tuple[str, ...]
-    indices: range | list[int]
 
     def __init__(self, source: DatasetSource):
         """Validate the split and select the columns required by its dataset.
@@ -94,7 +93,7 @@ class _ParquetDataset(Dataset):
         Returns:
             int: Number of samples in this partition.
         """
-        return len(self.indices)
+        return len(self.names)
 
     def _decode_image(self, column: str, index: int) -> np.ndarray:
         """Decode one embedded image without extracting a file.
@@ -139,7 +138,6 @@ class TrainingDataset(_ParquetDataset):
             raise ValueError("Duplicate training image name")
         if len(self.names) < data.batch_size:
             raise ValueError("Training images must fill at least one global batch")
-        self.indices = range(len(self.names))
         self.patch_size = data.patch_size
         self.seed = config.train.seed
         self.epoch = torch.zeros((), dtype=torch.long)
@@ -155,10 +153,9 @@ class TrainingDataset(_ParquetDataset):
         Returns:
             dict: RGB uint8 target and filename for batched downsampling.
         """
-        row = self.indices[index]
-        name = self.names[row]
+        name = self.names[index]
         rng = random.Random(f"{self.seed}:{int(self.epoch)}:{name}")
-        patch = random_crop(self._decode_image("image", row), self.patch_size, rng=rng)
+        patch = random_crop(self._decode_image("image", index), self.patch_size, rng=rng)
         return {"gt": bgr_to_tensor(patch, normalize=False), "name": name}
 
 
@@ -185,12 +182,16 @@ class BenchmarkDataset(_ParquetDataset):
         methods = rows.column("degradation").to_pylist()
         self.indices = [i for i, factor in enumerate(factors) if factor == scale]
         expected = source.expected_count
-        if not self.indices or (expected and len(self.indices) != expected):
-            raise ValueError(f"{source.name} x{scale} expected {expected or 'at least one'} pairs, found {len(self.indices)}")
+        if not self.indices or (expected is not None and len(self) != expected):
+            raise ValueError(f"{source.name} x{scale} expected {expected or 'at least one'} pairs, found {len(self)}")
         if any(methods[i] != source.degradation for i in self.indices):
             raise ValueError(f"{source.name} x{scale} requires {source.degradation} degradation")
-        if len({self.names[i].casefold() for i in self.indices}) != len(self.indices):
+        if len({self.names[i].casefold() for i in self.indices}) != len(self):
             raise ValueError(f"Duplicate filename in {source.name} x{scale}")
+
+    def __len__(self) -> int:
+        """Return the number of pairs at the requested scale."""
+        return len(self.indices)
 
     def __getitem__(self, index: int) -> dict:
         """Decode a stored pair and check its spatial dimensions.

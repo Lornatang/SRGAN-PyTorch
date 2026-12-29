@@ -81,35 +81,57 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
 
 
 @pytest.mark.parametrize(
+    "section,values",
+    [
+        (ModelConfig, {"scale": 3}),
+        (ModelConfig, {"scale": 4.0}),
+        (ModelConfig, {"stage": "other"}),
+        (ModelConfig, {"channels": False}),
+        (ModelConfig, {"initial_weights": " "}),
+        (DataConfig, {"train": TRAIN, "batch_size": 0}),
+        (DataConfig, {"train": TRAIN, "workers": -1}),
+        (DataConfig, {"train": TRAIN, "prefetch_factor": 0}),
+        (DataConfig, {"train": TRAIN, "validation_batch_size": False}),
+        (TrainingConfig, {"ema_buffers": "false"}),
+        (TrainingConfig, {"ema_decay": 1}),
+        (TrainingConfig, {"seed": -1}),
+        (OptimizerConfig, {"lr": -1}),
+        (OptimizerConfig, {"eps": False}),
+        (OptimizerConfig, {"milestones": (-2,)}),
+        (EvaluationConfig, {"benchmarks": ()}),
+        (EvaluationConfig, {"benchmarks": (BENCHMARK,), "selection_metric": "unknown"}),
+        (EvaluationConfig, {"benchmarks": (BenchmarkSource("a/Set5"), BenchmarkSource("b/set5"))}),
+        (EvaluationConfig, {"benchmarks": (BENCHMARK,), "y_only": 1}),
+        (LossConfig, {"pixel": float("nan")}),
+        (LossConfig, {"adversarial": -1}),
+    ],
+)
+def test_config_section_rejects_invalid_values(section, values):
+    """Validate individual sections before assembling a recipe.
+
+    Args:
+        section: Configuration class to instantiate.
+        values: Invalid field values.
+    """
+    with pytest.raises(ValueError):
+        section(**values)
+
+
+@pytest.mark.parametrize(
     "options",
     [
-        {"model": ModelConfig(scale=3)},
         {"data": DataConfig(train=TRAIN, patch_size=95)},
-        {"data": DataConfig(train=TRAIN, batch_size=0)},
-        {"data": DataConfig(train=TRAIN, workers=-1)},
-        {"data": DataConfig(train=TRAIN, prefetch_factor=0)},
-        {"data": DataConfig(train=TRAIN, validation_batch_size=False)},
-        {"train": TrainingConfig(ema_buffers="false")},
-        {"train": TrainingConfig(ema_decay=1)},
-        {"optimizer": OptimizerConfig(lr=-1)},
-        {"optimizer": OptimizerConfig(eps=False)},
-        {"optimizer": OptimizerConfig(milestones=(-2,))},
-        {"evaluation": EvaluationConfig(benchmarks=())},
-        {"evaluation": EvaluationConfig((BENCHMARK,), selection_metric="unknown")},
-        {"evaluation": EvaluationConfig(benchmarks=(BenchmarkSource("a/Set5"), BenchmarkSource("b/set5")))},
-        {"model": ModelConfig(stage="other")},
         {"loss": LossConfig(content=1)},
         {"loss": LossConfig(pixel=0)},
-        {"loss": LossConfig(pixel=float("nan"))},
         {"model": ModelConfig(stage="srgan"), "loss": LossConfig(pixel=0)},
         {"model": ModelConfig(stage="srgan"), "loss": LossConfig(1, 1, 0.001)},
     ],
 )
-def test_config_rejects_invalid_values(options):
-    """Check that invalid values and incompatible settings fail at construction.
+def test_config_rejects_incompatible_sections(options):
+    """Reject valid sections that conflict with the model stage or scale.
 
     Args:
-        options (dict): Section overrides passed to the configuration constructor.
+        options: Section overrides for the base recipe.
     """
     with pytest.raises(ValueError):
         Config(**({"data": DataConfig(TRAIN), "evaluation": EvaluationConfig((BENCHMARK,))} | options))
