@@ -5,10 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "srgan-pytorch"
 version = "0.1.0"
-description = "Image super-resolution with SRResNet and SRGAN in PyTorch"
+description = "Image super-resolution with SRResNet and SRGAN in PyTorch."
+readme = "README.md"
 requires-python = ">=3.12,<3.14"
 license = "Apache-2.0"
-readme = "README.md"
+license-files = ["LICENSE"]
+authors = [{ name = "Larry" }]
+keywords = ["super-resolution", "computer-vision", "deep-learning", "pytorch", "srgan", "srresnet"]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
 dependencies = [
     "numpy",
     "opencv-python",
@@ -26,33 +37,10 @@ Issues = "https://github.com/Lornatang/srgan/issues"
 srgan = "srgan.cli:main"
 
 [project.optional-dependencies]
-data = ["datasets>=3", "huggingface_hub", "pyarrow"]
+data = ["datasets>=3", "huggingface-hub", "pyarrow"]
 train = ["srgan-pytorch[data]", "tensorboard", "lpips==0.1.4"]
 cpu = ["torch", "torchvision"]
 cu132 = ["torch", "torchvision"]
-
-[tool.uv]
-conflicts = [[{ extra = "cpu" }, { extra = "cu132" }]]
-
-[tool.uv.sources]
-torch = [
-    { index = "pytorch-cu132", extra = "cu132" },
-    { index = "pytorch-cpu", extra = "cpu" },
-]
-torchvision = [
-    { index = "pytorch-cu132", extra = "cu132" },
-    { index = "pytorch-cpu", extra = "cpu" },
-]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
-
-[[tool.uv.index]]
-name = "pytorch-cu132"
-url = "https://download.pytorch.org/whl/cu132"
-explicit = true
 
 [dependency-groups]
 build = ["build==1.6.1", "PyYAML"]
@@ -70,12 +58,34 @@ dev = [
     "pytest-cov==7.1.0",
 ]
 
+[tool.setuptools.packages.find]
+include = ["srgan", "srgan.*"]
+
 [tool.setuptools.package-data]
 srgan = ["SHA256SUMS", "configs/*.yaml"]
 
-[tool.setuptools.packages.find]
-namespaces = true
-include = ["srgan", "srgan.*"]
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cu132" }]]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cpu", extra = "cpu" },
+]
+torchvision = [
+    { index = "pytorch-cu132", extra = "cu132" },
+    { index = "pytorch-cpu", extra = "cpu" },
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -83,18 +93,27 @@ addopts = "-ra"
 pythonpath = ["."]
 
 [tool.ruff]
-target-version = "py312"
 line-length = 150
+target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "E501", "F", "I", "B", "D", "N801", "N802"]
+preview = true
+explicit-preview-rules = true
+select = ["E", "F", "I", "UP", "B", "D", "D420", "D421", "DOC201", "DOC202", "DOC402", "DOC403", "N801", "N802"]
 ignore = ["D100", "D104"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+[tool.ruff.lint.pydoclint]
+ignore-one-line-docstrings = true
 
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
+
+[tool.codespell]
+ignore-words-list = "lins,theis"
+skip = ".git,.venv,build,dist,results,uv.lock,*.pt,*.pth,*.onnx,*.png,*.jpg,*.jpeg,*.bmp"
