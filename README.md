@@ -1,20 +1,18 @@
 # SRGAN
 
-Train SRResNet, fine-tune SRGAN and upscale RGB images at 2×, 4× or 8× in PyTorch.
-The 4× models follow the SRResNet-MSE and SRGAN-VGG54 objectives from [Ledig et al.][paper].
-The recipes use RGB images in [0, 1], a smaller ImageNet snapshot and epoch-based training. The 2× and 8× models extend the same approach.
+Upscale RGB images by 2×, 4× or 8× with SRResNet and SRGAN in PyTorch.
+The 4× models follow the SRResNet-MSE and SRGAN-VGG54 objectives in [Ledig et al.][paper].
+The 2× and 8× recipes extend the same two-stage approach.
 
-[Pretrained models][release] · [Datasets](#datasets) · [Experiment guide](docs/experiments.md) · [Development](CONTRIBUTING.md)
-· [Code organization](CONTRIBUTING.md#code-organization)
+[Model weights](#model-weights) · [Datasets](#datasets) · [Benchmarks](#benchmark-results) ·
+[Experiments](docs/experiments.md) · [Development](CONTRIBUTING.md)
 
 ## Quick start
 
-We recommend **Python 3.13**. The project supports Python 3.12 and 3.13 only.
-The project pins PyTorch 2.16.0 and TorchVision 0.29.2. See [installation with uv](CONTRIBUTING.md) for locked CPU and CUDA environments.
-If you already have a checkout, start at the installation step in the project root.
-The installation includes the `srgan` command. You can also use `python -m srgan`.
+Use Python 3.13 (recommended) or 3.12.
+Download the 4× generator and upscale the sample comic.
 
-```shell
+```bash
 git clone https://github.com/Lornatang/srgan.git
 cd srgan
 python -m pip install -e .
@@ -22,29 +20,24 @@ srgan download srgan-x4
 srgan predict --input assets/comic.png --output results/comic-x4.png
 ```
 
-| Input | SRGAN 4× |
-| :---: | :---: |
-| <img src="assets/comic.png" width="180" alt="Input comic"> | <img src="assets/sr_comic.png" width="180" alt="Upscaled comic"> |
+<table>
+<tr><th>Input</th><th>SRGAN 4×</th></tr>
+<tr>
+<td><img src="assets/comic.png" width="180" alt="Low-resolution comic"></td>
+<td><img src="assets/sr_comic.png" width="180" alt="Comic upscaled by SRGAN at 4×"></td>
+</tr>
+</table>
 
-Prediction selects CUDA when available. Use `--device cpu` for the CPU or `--device cuda:1` to select a GPU.
-Prediction uses FP16 on CUDA and FP32 on CPU. Benchmark evaluation stays in FP32.
-A folder processes one image at a time by default.
-Use `--batch-size` to batch matching sizes, or `--tile-size` to process a large image in smaller regions.
+Prediction defaults to the 4× SRGAN generator. Use `--weights` to select another generator.
+For large images, `--tile-size 128` adds 40 input pixels of context per side with the released generators.
 
-```shell
-srgan download srresnet-x2
-srgan predict --weights results/pretrained_models/srresnet-x2.pt --input images --output results/upscaled --batch-size 2
-srgan predict --input large.png --output results/large-x4.png --tile-size 128
-```
-
-Tiles include context on each edge. The automatic margin is 40 input pixels for the published generators.
-A smaller `--tile-overlap` saves memory but may introduce seams. The final image must still fit in host memory.
+Prediction uses FP16 on CUDA and FP32 on CPU. Select a device with `--device cpu` or `--device cuda:1`.
+Use `--batch-size` to process same-sized images in a folder together.
 
 ## Model weights
 
-[Release v1.0.0][release] distributes nine trained networks and a SHA-256 manifest.
-Its source archives predate this Python package. Use the release for the model assets.
-The downloader verifies each file against the manifest packaged with the code and reuses verified local copies.
+[Release v1.0.0][release] contains nine networks. Use the current checkout for the CLI.
+`srgan download all` saves them in `results/pretrained_models/`, verifies SHA-256 and reuses verified files.
 
 | Network | 2× | 4× | 8× |
 | --- | --- | --- | --- |
@@ -52,168 +45,127 @@ The downloader verifies each file against the manifest packaged with the code an
 | SRResNet | `srresnet-x2` | `srresnet-x4` | `srresnet-x8` |
 | Discriminator | `discriminator-x2` | `discriminator-x4` | `discriminator-x8` |
 
-Use `srgan download all` to fetch every model into `results/pretrained_models/`.
-The generators upscale RGB images. The released discriminators were trained on 96 × 96 patches.
+Use a generator for prediction or evaluation. The discriminators score 96 × 96 RGB patches during training.
 
 ## Datasets
 
-Training and evaluation read embedded images from Hugging Face Parquet snapshots. The recipes pin each revision
-and split. The first run downloads the required shards and builds a memory-mapped Arrow cache. There is no
-image extraction step. Use a [local Parquet snapshot](docs/experiments.md#inputs) to supply your own data.
+The first training or evaluation run downloads the required Hugging Face Parquet shards.
+You can also use [local snapshots](docs/experiments.md#local-snapshots).
 
-| Source | Split | Use |
+| Dataset | Split | Use |
 | --- | --- | --- |
-| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,891 training originals |
+| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,891 training images |
 | [ChangyuLiu/Set5](https://huggingface.co/datasets/ChangyuLiu/Set5) | `test` | 5 stored bicubic pairs per scale |
 | [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
 | [ChangyuLiu/BSD100](https://huggingface.co/datasets/ChangyuLiu/BSD100) | `test` | 100 stored bicubic pairs per scale |
 
-Training uses all ImageNet originals and validates on Set5, Set14 and BSD100 after each epoch.
-The standalone evaluation command loads only the selected benchmarks.
-The reader resolves numbered shards inside each snapshot's `data/` directory. The benchmark
-repositories each contain `data/test-00000-of-00001.parquet`. Use the repository ID or the local snapshot root as `dataset`.
+BSD100 uses the [100 test images from BSDS300][bsds300].
 
 ## Evaluate
 
-Use a built-in recipe name such as `srgan-x4` or pass the path to a custom YAML file.
-All six [recipes](srgan/configs/) ship with the Python package. The CLI and Python API use the same loader.
+Pass a [recipe name](srgan/configs/) or a YAML path to `--config`. Use `--datasets` to select benchmarks
+and `--output` to save predictions by dataset.
 
-```shell
+```bash
 python -m pip install -e ".[data]"
-srgan download srgan-x4
 srgan evaluate --config srgan-x4
 srgan evaluate --config srgan-x4 --datasets BSD100 --output results/evaluation
 ```
 
-Each result includes the image count, PSNR and SSIM. The reported mean weights each benchmark equally.
-Install `.[train]` and pass `--lpips` to also measure full-image RGB LPIPS using SqueezeNet. Lower LPIPS is better.
+The default weight file matches the recipe name. Pass `--weights` to evaluate a training export.
+The overall mean gives each benchmark equal weight.
+For SqueezeNet LPIPS on uncropped RGB images, install `.[train]` and add `--lpips`. Lower LPIPS is better.
 
 ### Benchmark results
 
-The [v1.0.0 generators][release] predate the current training recipes. We evaluated them on full images in FP32 without self-ensemble.
-At 2×, 4× and 8×, we cropped 2, 4 and 8 pixels respectively from each edge before computing PSNR and SSIM on the BT.601 Y channel.
-Scores are per-image averages over Set5 (5 images), Set14 (14 images) and BSD100 (the [100 test images from BSDS300][bsds300]).
+**Measured results.** These scores come from the [v1.0.0 generators][release], which predate the current
+training recipes. Evaluation uses full-image FP32 inference without self-ensemble. It crops 2, 4 or 8 pixels
+from each edge according to the scale, then computes both metrics on BT.601 luminance.
 
-| Model | Scale | Set5 PSNR (dB) | Set5 SSIM | Set14 PSNR (dB) | Set14 SSIM | BSD100 PSNR (dB) | BSD100 SSIM |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| SRResNet | 2× | 37.77 | 0.9585 | 33.45 | 0.9159 | 32.17 | 0.8989 |
-| SRGAN | 2× | 37.71 | 0.9581 | 33.44 | 0.9156 | 32.16 | 0.8984 |
-| SRResNet | 4× | 32.16 | 0.8938 | 28.59 | 0.7804 | 27.56 | 0.7343 |
-| SRGAN | 4× | 30.67 | 0.8626 | 27.13 | 0.7313 | 26.22 | 0.6842 |
-| SRResNet | 8× | 26.95 | 0.7711 | 24.97 | 0.6368 | 24.80 | 0.5929 |
-| SRGAN | 8× | 26.87 | 0.7607 | 24.93 | 0.6299 | 24.77 | 0.5868 |
+Each cell shows **PSNR (dB) / SSIM**. Higher is better for both metrics.
+See the [evaluation protocol](docs/experiments.md#evaluation-protocol) for details.
 
-See the [evaluation protocol](docs/experiments.md#evaluation-protocol) for revision pins, metric definitions and reproduction steps.
+| Model | Scale | Set5 | Set14 | BSD100 |
+| --- | ---: | ---: | ---: | ---: |
+| SRResNet | 2× | 37.77 / 0.9585 | 33.45 / 0.9159 | 32.17 / 0.8989 |
+| SRGAN | 2× | 37.71 / 0.9581 | 33.44 / 0.9156 | 32.16 / 0.8984 |
+| SRResNet | 4× | 32.16 / 0.8938 | 28.59 / 0.7804 | 27.56 / 0.7343 |
+| SRGAN | 4× | 30.67 / 0.8626 | 27.13 / 0.7313 | 26.22 / 0.6842 |
+| SRResNet | 8× | 26.95 / 0.7711 | 24.97 / 0.6368 | 24.80 / 0.5929 |
+| SRGAN | 8× | 26.87 / 0.7607 | 24.93 / 0.6299 | 24.77 / 0.5868 |
 
 ## Train
 
-Each batch contains 16 random 96 × 96 RGB crops. The training device generates LR inputs with antialiased bicubic filtering.
-The recipes use Adam and fixed epochs. Each phase rounds the [paper's training budget](https://arxiv.org/pdf/1609.04802#page=6)
-up to full epochs at 305 batches per epoch on the pinned ImageNet split. See the [schedule calculation](docs/experiments.md#two-stage-training).
+Train SRResNet first, then fine-tune a generator at the same scale. Both stages use Adam and
+16 random 96 × 96 RGB crops per global batch. See the [two-stage schedule](docs/experiments.md#two-stage-training).
 
 | Stage | Epochs | Learning rate | Generator objective |
 | --- | ---: | --- | --- |
 | SRResNet | 3,279 | 1e-4 | Pixel MSE |
-| SRGAN | 656 | 1e-4 for epochs 1–328, 1e-5 for epochs 329–656 | Scaled VGG19 relu5_4 feature MSE + 0.001 × adversarial loss |
+| SRGAN | 656 | 1e-4 through epoch 328, then 1e-5 | Scaled VGG19 `relu5_4` feature MSE + 0.001 × adversarial loss |
 
-```shell
+```bash
 python -m pip install -e ".[train]"
 srgan train --config srresnet-x4
 ```
 
-CUDA training automatically uses mixed precision, channels-last tensors, cuDNN tuning and fused Adam.
-On supported CUDA systems with Triton, PyTorch compiles the training networks on first use.
-Adjust the numeric [loader and batch settings](docs/experiments.md#training-performance) to fit your hardware.
+For stage two, run `srgan train --config srgan-x4` with `--initial-weights` pointing to the first run's
+`best.pt`. You can also start stage two directly with the released SRResNet weights.
 
-For two GPUs, launch one process per GPU. The default global batch of 16 gives each GPU eight patches.
-
-```shell
-torchrun --standalone --nproc-per-node=2 --module srgan train --config srresnet-x4 --device cuda
-```
-
-To fine-tune the SRResNet generator with the highest validation PSNR, replace `RUN` with the SRResNet run timestamp.
-
-```shell
-srgan train --config srgan-x4 --initial-weights results/train/srresnet-x4/RUN/best.pt
-```
-
-You can also initialize from the published SRResNet generator. The recipe points to the path populated by the downloader.
-
-```shell
+```bash
 srgan download srresnet-x4
 srgan train --config srgan-x4
 ```
 
-Each epoch scores the EMA generator (decay 0.999) on the stored full-image pairs in Set5, Set14 and BSD100.
-The three dataset means have equal weight. SRResNet selects the highest mean PSNR and SRGAN the lowest mean SqueezeNet LPIPS.
-Report these scores as validation results because they determine checkpoint selection.
+Each epoch validates the exponential moving average (EMA) generator on all three benchmarks.
+SRResNet selects `best.pt` by the highest mean PSNR and SRGAN by the lowest mean SqueezeNet LPIPS.
 
-Use `best.pt` for the selected generator, `generator.pt` for the final EMA generator and
-[`last.pt` for resuming training](docs/experiments.md#resume).
+### Distributed training
+
+Launch one process per GPU. With the default batch size of 16, two GPUs process eight patches each.
+
+```bash
+torchrun --standalone --nproc-per-node=2 --module srgan train --config srresnet-x4 --device cuda
+```
+
+### Resume training
+
+Each run saves its files in `results/train/<recipe>/<timestamp>/`.
+The final EMA generator is `generator.pt`. SRGAN also saves `discriminator.pt`.
+To [resume](docs/experiments.md#resume) from the last completed epoch, pass the run's `config.yaml` to
+`--config` and `last.pt` to `--resume`. Keep the same device type and process count.
 
 ## Python API
 
-Public classes and helpers are available from the top-level `srgan` package.
-
 ### Prediction
 
-`Predictor` loads a standalone generator once and reuses it for files, folders and arrays.
-
 ```python
-import cv2
 from srgan import Predictor
 
-predictor = Predictor("results/pretrained_models/srgan-x4.pt", device="auto")
+predictor = Predictor("results/pretrained_models/srgan-x4.pt")
 predictor.predict("assets/comic.png", "results/comic-x4.png")
-predictor.predict("images", "results/upscaled")
-
-image = cv2.imread("assets/comic.png")
-result = predictor(image)
 ```
 
-- `weights` is a generator file from `srgan download` or `train`.
-- `device` accepts `"auto"`, `"cpu"`, or a CUDA device such as `"cuda:0"`.
-- `predict()` accepts a file or directory. A directory writes one output image per input file.
-- `batch_size`, `tile_size` and `tile_overlap` accept the same settings as the corresponding CLI options.
-- `predictor(image)` accepts and returns OpenCV-style NumPy arrays (`uint8`, HWC, BGR).
+Pass a file or directory to `predictor.predict()`. For OpenCV arrays, `predictor(image)` accepts and
+returns a `uint8` NumPy array in HWC layout with BGR channels.
 
 ### Evaluation
-
-`evaluate()` scores a generator on the configured benchmarks.
 
 ```python
 from srgan import evaluate
 
-scores = evaluate(
-    "srgan-x4",
-    datasets=["Set5", "Set14"],
-    device="auto",
-)
-print(scores["datasets"]["Set5"]["psnr"])
-print(scores["datasets"]["Set5"]["ssim"])
+scores = evaluate("srgan-x4", datasets=["Set5", "Set14"])
 print(scores["mean"]["psnr"])
 ```
 
-The default weight path is `results/pretrained_models/<recipe-name>.pt`. Pass `weights` to score a training export,
-`lpips=True` for perceptual scores or `output="results/evaluation"` for one prediction directory per dataset.
-
 ### Training
 
-`train()` accepts a recipe path or a `Config` object and returns the run directory.
-
 ```python
-from dataclasses import replace
-
-from srgan import load_config, train
+from srgan import train
 
 if __name__ == "__main__":
-    base = load_config("srresnet-x4")
-    config = replace(base, train=replace(base.train, epochs=5), data=replace(base.data, batch_size=8))
-    run_dir = train(config, device="auto", output="results/train")
+    run_dir = train("srresnet-x4")
 ```
-
-Pass `initial_weights` to override the starting generator, or `resume="results/train/<model>/<timestamp>/last.pt"` to continue an existing run.
-See the [experiment guide](docs/experiments.md) for run artifacts, resume rules, and TensorBoard.
 
 ## Citation
 
