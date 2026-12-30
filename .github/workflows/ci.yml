@@ -45,21 +45,17 @@ jobs:
       - run: uv run --no-sync mypy srgan
 
   test:
-    name: Test (${{ matrix.os }}, ${{ matrix.python }})
+    name: Test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     env:
       OMP_NUM_THREADS: "2"
     steps:
       - uses: actions/checkout@v7
-      - id: python
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
+      - *python
       - *install-uv
       - *cache-uv
       - run: uv sync --locked --no-dev --group test --extra train --extra cpu --python "${{ steps.python.outputs.python-path }}"

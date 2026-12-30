@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Require Python 3.13.x and PyTorch 2.16.0 or later.
 - Check the target epoch before restoring best weights and CSV history. A rejected resume leaves the run directory untouched.
 - Validate recipe sections at construction and share the device, rank and process count across training.
 - Clip predicted pixels once during conversion to 8-bit BGR images.
@@ -10,7 +11,7 @@
 - Load the SHA-256 verified LPIPS calibration on PyTorch 2.16 and check all seven learned layers.
 - Ship six recipes under `srgan/configs/`. Use a short name or a YAML path in the CLI and Python API.
 - Specify dataset sources, expected benchmark counts and degradation labels in recipes. Separate generator and discriminator updates.
-- Pin PyTorch 2.16.0 and TorchVision 0.29.2. Use the same dependency lock for local development and CI.
+- Use the same dependency lock for local development and CI.
 - Recover CSV history and best generators from training checkpoints after a failed write. Preserve original run metadata and record each launch.
 
 - Use all 4,891 ImageNet originals for training. Run SRResNet for 3,279 epochs and SRGAN for two 328-epoch phases.
@@ -44,7 +45,6 @@
 - Separated inference models from resumable training snapshots and recorded metrics and environment metadata per run.
 - Added checksum-verified model downloads and CPU tests.
 - Centralized dependencies and tooling in `pyproject.toml`.
-- Limited Python support to 3.12 and 3.13, with 3.13 recommended.
 
 ## Model assets v1.0.0
 

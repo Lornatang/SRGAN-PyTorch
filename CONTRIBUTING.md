@@ -1,8 +1,7 @@
 # Development
 
-Use **Python 3.13** and pip 25.1 or newer to bootstrap the version of uv declared in
-[pyproject.toml](pyproject.toml). Run the following commands from the checkout root.
-The project environment lives in `.venv/`. The lockfile covers Python 3.12 and 3.13.
+Use **Python 3.13.x** and pip 25.1 or newer. Run these commands from the checkout root to
+install uv and create the locked environment in `.venv/`.
 
 ```shell
 python -m pip install --group uv
@@ -20,8 +19,8 @@ For other CUDA builds, use the matching official wheel index with pip. Keep torc
 together in `pyproject.toml` and regenerate `uv.lock` with `uv lock` when updating dependencies.
 
 CI installs only the tool groups required by each job. The `dev` group includes those same groups plus pre-commit and pytest-cov.
-Ruff, mypy and the package build run in separate Ubuntu jobs on Python 3.13. In parallel, pytest runs
-on Ubuntu and Windows with Python 3.12 and 3.13. A new push cancels older runs for the same branch or pull request.
+All CI jobs use Python 3.13. Ruff, mypy and the package build run in separate Ubuntu jobs.
+Pytest runs on Ubuntu and Windows. A new push cancels older runs for the same branch or pull request.
 
 The default suite uses synthetic Parquet snapshots, small networks and an injectable feature extractor.
 It uses no public weights or external services. On Linux with Gloo, it also launches a local two-process CPU run.

@@ -9,7 +9,7 @@ The 2× and 8× recipes extend the same two-stage approach.
 
 ## Quick start
 
-Use Python 3.13 (recommended) or 3.12.
+Use Python 3.13.x and PyTorch 2.16.0 or later.
 Download the 4× generator and upscale the sample comic.
 
 ```bash

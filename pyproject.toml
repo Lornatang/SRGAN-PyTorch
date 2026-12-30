@@ -7,7 +7,7 @@ name = "srgan-pytorch"
 version = "0.1.0"
 description = "Image super-resolution with SRResNet and SRGAN in PyTorch."
 readme = "README.md"
-requires-python = ">=3.12,<3.14"
+requires-python = "==3.13.*"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Larry" }]
@@ -15,7 +15,6 @@ keywords = ["super-resolution", "computer-vision", "deep-learning", "pytorch", "
 classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Scientific/Engineering :: Image Processing",
@@ -24,7 +23,7 @@ dependencies = [
     "numpy",
     "opencv-python",
     "PyYAML",
-    "torch>=2.7",
+    "torch>=2.16.0",
     "torchvision>=0.22",
 ]
 
@@ -94,7 +93,7 @@ pythonpath = ["."]
 
 [tool.ruff]
 line-length = 150
-target-version = "py312"
+target-version = "py313"
 
 [tool.ruff.lint]
 preview = true
@@ -109,7 +108,7 @@ convention = "google"
 ignore-one-line-docstrings = true
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.13"
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
