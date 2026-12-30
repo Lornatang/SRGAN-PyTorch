@@ -24,8 +24,8 @@ dependencies = [
     "numpy",
     "opencv-python",
     "PyYAML",
-    "torch==2.16.0",
-    "torchvision==0.29.2",
+    "torch>=2.7",
+    "torchvision>=0.22",
 ]
 
 [project.urls]
@@ -38,24 +38,24 @@ srgan = "srgan.cli:main"
 
 [project.optional-dependencies]
 data = ["datasets>=3", "huggingface-hub", "pyarrow"]
-train = ["srgan-pytorch[data]", "tensorboard", "lpips==0.1.4"]
+train = ["srgan-pytorch[data]", "tensorboard", "lpips>=0.1.4"]
 cpu = ["torch", "torchvision"]
 cu132 = ["torch", "torchvision"]
 
 [dependency-groups]
-build = ["build==1.6.1", "PyYAML"]
-lint = ["ruff==0.17.8"]
-test = ["pytest==9.2.0"]
-type-check = ["mypy==2.5.0", "types-PyYAML==6.0.12.20261226"]
-uv = ["uv==0.14.0"]
+build = ["build", "PyYAML"]
+lint = ["ruff>=0.15.18"]
+test = ["pytest"]
+type-check = ["mypy", "types-PyYAML"]
+uv = ["uv"]
 dev = [
     { include-group = "build" },
     { include-group = "lint" },
     { include-group = "test" },
     { include-group = "type-check" },
     { include-group = "uv" },
-    "pre-commit==4.7.0",
-    "pytest-cov==7.1.0",
+    "pre-commit",
+    "pytest-cov",
 ]
 
 [tool.setuptools.packages.find]
