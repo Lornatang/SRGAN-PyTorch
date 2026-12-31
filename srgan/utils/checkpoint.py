@@ -65,7 +65,7 @@ class TrainingProgress:
         Args:
             psnr (float): Mean validation PSNR in decibels.
             ssim (float): Mean validation SSIM.
-            lpips (float | None, optional): Mean validation LPIPS, or None to skip it.
+            lpips (float | None): Mean validation LPIPS, or None to skip it.
 
         Returns:
             list[str]: Selection metrics whose best weights should be updated.
@@ -81,17 +81,6 @@ class TrainingProgress:
             self.best_lpips = lpips
             improved.append("lpips")
         return improved
-
-
-def _save_atomic(path: Path, payload: dict) -> None:
-    """Publish a complete file only after serialization succeeds.
-
-    Args:
-        path (Path): Destination file.
-        payload (dict): Tensors and primitive metadata.
-    """
-    with stage_output_file(path) as temporary:
-        torch.save(payload, temporary)
 
 
 @dataclass
@@ -110,9 +99,9 @@ class TrainingRecords:
         """Publish derived files after committing last.pt, or rebuild them on resume.
 
         Args:
-            run: Experiment directory.
-            selection: Metric selecting best.pt.
-            improved: Newly improved metrics. Omit to restore every best file and the entire CSV.
+            run (Path): Experiment directory.
+            selection (str): Metric selecting best.pt.
+            improved (list[str] | None): Newly improved metrics. Omit to restore every best file and the entire CSV.
         """
         for metric in self.best if improved is None else improved:
             weights = Path(run, f"best_{metric}.pt")
@@ -137,47 +126,25 @@ def _build_weights_payload(model: Generator | Discriminator, parameters: dict) -
     """Package a network snapshot for standalone loading.
 
     Args:
-        model: Network defining the role and architecture.
-        parameters: Live or EMA parameters and buffers.
+        model (Generator | Discriminator): Network defining the role and architecture.
+        parameters (dict): Live or EMA parameters and buffers.
 
     Returns:
-        Model kind, architecture and parameters.
+        dict: Model kind, architecture and parameters.
     """
     kind = "generator" if isinstance(model, Generator) else "discriminator"
     return {"kind": kind, "architecture": model.architecture, "parameters": parameters}
 
 
-def save_weights(path: Path, model: Generator | Discriminator) -> None:
-    """Export a standalone network with its constructor parameters.
+def _save_atomic(path: Path, payload: dict) -> None:
+    """Publish a complete file only after serialization succeeds.
 
     Args:
-        path (Path): Destination for the portable model.
-        model (Generator | Discriminator): Unwrapped generator or discriminator.
+        path (Path): Destination file.
+        payload (dict): Tensors and primitive metadata.
     """
-    _save_atomic(path, _build_weights_payload(model, model.state_dict()))
-
-
-def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminator:
-    """Build a network from its saved architecture and parameters.
-
-    Args:
-        path (Path): Standalone model file.
-        kind (str, optional): Required network role. Defaults to ``'generator'``.
-
-    Returns:
-        Generator | Discriminator: Strictly loaded CPU network in evaluation mode.
-
-    Raises:
-        ValueError: If the network role differs or the model description is incomplete.
-    """
-    data = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(data, dict) or not isinstance(data.get("architecture"), dict) or not isinstance(data.get("parameters"), dict):
-        raise ValueError(f"Expected standalone {kind} weights at {path}")
-    if kind not in MODELS or data.get("kind") != kind:
-        raise ValueError(f"Expected {kind} weights at {path}, got {data.get('kind')}")
-    model = MODELS[kind](**data["architecture"])
-    model.load_state_dict(data["parameters"])
-    return model.eval()
+    with stage_output_file(path) as temporary:
+        torch.save(payload, temporary)
 
 
 def _snapshot_to_cpu(value: Any) -> Any:
@@ -205,16 +172,82 @@ def _write_checkpoint(path: Path, payload: dict, improved: list[str], report: Ca
     """Write the recovery point before updating any derived files.
 
     Args:
-        path: Full checkpoint destination.
-        payload: Independent CPU snapshot.
-        improved: Metrics whose best weights changed in this epoch.
-        report: Log the committed row on the writer thread.
+        path (Path): Full checkpoint destination.
+        payload (dict): Independent CPU snapshot.
+        improved (list[str]): Metrics whose best weights changed in this epoch.
+        report (Callable[[dict], None] | None): Log the committed row on the writer thread.
     """
     _save_atomic(path, payload)
     records = TrainingRecords(payload["rows"], payload["best"])
     records.save_artifacts(path.parent, payload["settings"]["evaluation"]["selection_metric"], improved)
     if report is not None:
         report(records.rows[-1])
+
+
+def load_checkpoint(path: Path, components: dict, settings: dict, *, rank: int) -> tuple[TrainingProgress, TrainingRecords]:
+    """Restore all components and random streams together.
+
+    Args:
+        path (Path): Full training checkpoint.
+        components (dict): Objects to update in place.
+        settings (dict): Expected training settings.
+        rank (int): Global rank whose random state should be restored.
+
+    Returns:
+        tuple[TrainingProgress, TrainingRecords]: Progress at the last completed epoch and its records. Only rank zero keeps the history.
+
+    Raises:
+        ValueError: If the training state is incomplete or the settings or component names differ.
+    """
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    if (
+        not isinstance(data, dict)
+        or data.get("settings") != settings
+        or not isinstance(data.get("progress"), dict)
+        or not isinstance(data.get("states"), dict)
+        or data["states"].keys() != components.keys()
+        or not isinstance(data.get("rank_rng"), list)
+        or len(data["rank_rng"]) != settings["world_size"]
+        or not isinstance(data.get("rows"), list)
+        or not data["rows"]
+        or len(data["rows"]) != data["progress"].get("epoch")
+        or not isinstance(data.get("best"), dict)
+        or settings["evaluation"]["selection_metric"] not in data["best"]
+    ):
+        raise ValueError(f"Checkpoint does not match the training configuration: {path}")
+    progress = TrainingProgress(**data["progress"])
+    for name, component in components.items():
+        component.load_state_dict(data["states"][name])
+    records = TrainingRecords(data["rows"], data["best"]) if rank == 0 else TrainingRecords()
+    rng = data["rank_rng"][rank]
+    random.setstate(rng["python"])
+    torch.set_rng_state(rng["torch"])
+    if rng["cuda"] is not None:
+        torch.cuda.set_rng_state(rng["cuda"])
+    return progress, records
+
+
+def load_weights(path: Path, kind: str = "generator") -> Generator | Discriminator:
+    """Build a network from its saved architecture and parameters.
+
+    Args:
+        path (Path): Standalone model file.
+        kind (str): Required network role. Defaults to ``'generator'``.
+
+    Returns:
+        Generator | Discriminator: Strictly loaded CPU network in evaluation mode.
+
+    Raises:
+        ValueError: If the network role differs or the model description is incomplete.
+    """
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(data, dict) or not isinstance(data.get("architecture"), dict) or not isinstance(data.get("parameters"), dict):
+        raise ValueError(f"Expected standalone {kind} weights at {path}")
+    if kind not in MODELS or data.get("kind") != kind:
+        raise ValueError(f"Expected {kind} weights at {path}, got {data.get('kind')}")
+    model = MODELS[kind](**data["architecture"])
+    model.load_state_dict(data["parameters"])
+    return model.eval()
 
 
 def save_checkpoint(
@@ -236,11 +269,11 @@ def save_checkpoint(
         progress (TrainingProgress): Epoch, step and validation history.
         components (dict): Unwrapped models, optimizers, schedulers, EMA and gradient scaler.
         settings (dict): Training settings that must agree on resume.
-        rank: Global rank contributing its random state.
         executor (Executor): Background writer for an independent host snapshot.
-        records: Epoch metrics and best snapshots for the current run.
-        improved: Metrics whose best weights changed this epoch.
-        report: Optional logger for a committed epoch.
+        rank (int): Global rank contributing its random state.
+        records (TrainingRecords): Epoch metrics and best snapshots for the current run.
+        improved (list[str]): Metrics whose best weights changed this epoch.
+        report (Callable[[dict], None] | None): Optional logger for a committed epoch.
 
     Returns:
         Future[None] | None: Pending write on the primary rank, or None on other ranks.
@@ -277,44 +310,11 @@ def save_checkpoint(
     return executor.submit(_write_checkpoint, path, snapshot, improved, report)
 
 
-def load_checkpoint(path: Path, components: dict, settings: dict, *, rank: int) -> tuple[TrainingProgress, TrainingRecords]:
-    """Restore all components and random streams together.
+def save_weights(path: Path, model: Generator | Discriminator) -> None:
+    """Export a standalone network with its constructor parameters.
 
     Args:
-        path (Path): Full training checkpoint.
-        components (dict): Objects to update in place.
-        settings (dict): Expected training settings.
-        rank: Global rank whose random state should be restored.
-
-    Returns:
-        Progress at the last completed epoch and its records. Only rank zero keeps the history.
-
-    Raises:
-        ValueError: If the training state is incomplete or the settings or component names differ.
+        path (Path): Destination for the portable model.
+        model (Generator | Discriminator): Unwrapped generator or discriminator.
     """
-    data = torch.load(path, map_location="cpu", weights_only=True)
-    if (
-        not isinstance(data, dict)
-        or data.get("settings") != settings
-        or not isinstance(data.get("progress"), dict)
-        or not isinstance(data.get("states"), dict)
-        or data["states"].keys() != components.keys()
-        or not isinstance(data.get("rank_rng"), list)
-        or len(data["rank_rng"]) != settings["world_size"]
-        or not isinstance(data.get("rows"), list)
-        or not data["rows"]
-        or len(data["rows"]) != data["progress"].get("epoch")
-        or not isinstance(data.get("best"), dict)
-        or settings["evaluation"]["selection_metric"] not in data["best"]
-    ):
-        raise ValueError(f"Checkpoint does not match the training configuration: {path}")
-    progress = TrainingProgress(**data["progress"])
-    for name, component in components.items():
-        component.load_state_dict(data["states"][name])
-    records = TrainingRecords(data["rows"], data["best"]) if rank == 0 else TrainingRecords()
-    rng = data["rank_rng"][rank]
-    random.setstate(rng["python"])
-    torch.set_rng_state(rng["torch"])
-    if rng["cuda"] is not None:
-        torch.cuda.set_rng_state(rng["cuda"])
-    return progress, records
+    _save_atomic(path, _build_weights_payload(model, model.state_dict()))

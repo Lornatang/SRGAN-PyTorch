@@ -20,6 +20,7 @@ import pytest
 import torch
 
 from srgan import train
+from srgan.config import Config
 from srgan.engine.runtime import TrainingContext
 from srgan.engine.trainer import Trainer
 from srgan.models.networks import Discriminator, Generator
@@ -28,7 +29,7 @@ from srgan.utils.checkpoint import load_checkpoint, load_weights, save_weights
 
 
 @pytest.mark.parametrize("kind", ["generator", "discriminator"])
-def test_weights_round_trip_both_model_types(tmp_path, kind):
+def test_weights_round_trip_both_model_types(tmp_path: Path, kind: str) -> None:
     """Reconstruct the correct network from a standalone file.
 
     Args:
@@ -50,12 +51,12 @@ def test_weights_round_trip_both_model_types(tmp_path, kind):
         load_weights(path, "discriminator" if kind == "generator" else "generator")
 
 
-def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
+def test_checkpoint_freezes_state_before_async_write(tmp_path: Path, sample_config: Config) -> None:
     """Restore the committed epoch even if training advances before the writer starts.
 
     Args:
-        tmp_path: Temporary checkpoint directory.
-        sample_config: Small CPU training recipe.
+        tmp_path (Path): Temporary checkpoint directory.
+        sample_config (Config): Small CPU training recipe.
     """
     trainer = Trainer(sample_config, TrainingContext(torch.device("cpu")))
     lr, gt = torch.rand(1, 3, 16, 16), torch.rand(1, 3, 32, 32)
@@ -83,12 +84,12 @@ def test_checkpoint_freezes_state_before_async_write(tmp_path, sample_config):
     torch.testing.assert_close(torch.rand(2), sample[1])
 
 
-def test_checkpoint_rejects_inconsistent_history(sample_config, tmp_path):
+def test_checkpoint_rejects_inconsistent_history(sample_config: Config, tmp_path: Path) -> None:
     """Reject inconsistent epoch records before restoring model parameters.
 
     Args:
-        sample_config: One-epoch training recipe.
-        tmp_path: Temporary directory for a completed run.
+        sample_config (Config): One-epoch training recipe.
+        tmp_path (Path): Temporary directory for a completed run.
     """
     path = Path(train(sample_config, output=tmp_path, device="cpu"), "last.pt")
     snapshot = torch.load(path, weights_only=True)
@@ -104,7 +105,7 @@ def test_checkpoint_rejects_inconsistent_history(sample_config, tmp_path):
             load_checkpoint(path, components, settings, rank=0)
 
 
-def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):
+def test_download_verifies_and_reuses_weights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep a verified copy usable when the upstream file disappears.
 
     Args:
@@ -124,7 +125,7 @@ def test_download_verifies_and_reuses_weights(tmp_path, monkeypatch):
     assert files.download_weights("srgan-x4") == target
 
 
-def test_bad_checksum_keeps_destination_clean(tmp_path, monkeypatch):
+def test_bad_checksum_keeps_destination_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Never publish bytes that fail the embedded release manifest.
 
     Args:

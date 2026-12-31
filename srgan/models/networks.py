@@ -20,7 +20,7 @@ from srgan.config import validate_scale
 class ResidualBlock(nn.Module):
     """Add a learned residual to the input without changing its shape."""
 
-    def __init__(self, channels: int):
+    def __init__(self, channels: int) -> None:
         """Build two normalized convolutions with a PReLU between them.
 
         Args:
@@ -58,13 +58,13 @@ class Generator(nn.Module):
             saved with the weights to reconstruct the network.
     """
 
-    def __init__(self, scale: int, channels: int = 64, blocks: int = 16):
+    def __init__(self, scale: int, channels: int = 64, blocks: int = 16) -> None:
         """Build the residual trunk and one upsampling block per doubling of resolution.
 
         Args:
             scale (int): Spatial upscaling factor applied to both axes.
-            channels (int, optional): Width of the feature maps. Defaults to 64.
-            blocks (int, optional): Number of residual blocks in the trunk. Defaults to 16.
+            channels (int): Width of the feature maps. Defaults to 64.
+            blocks (int): Number of residual blocks in the trunk. Defaults to 16.
 
         Raises:
             ValueError: If the scale is not 2, 4 or 8.
@@ -109,11 +109,11 @@ class Discriminator(nn.Module):
         architecture (dict[str, int]): Initial channel count saved with the weights.
     """
 
-    def __init__(self, channels: int = 64):
+    def __init__(self, channels: int = 64) -> None:
         """Construct alternating stride-one and stride-two convolutions.
 
         Args:
-            channels (int, optional): Width of the first convolution. Defaults to ``64``.
+            channels (int): Width of the first convolution. Defaults to ``64``.
         """
         super().__init__()
         self.architecture = dict(channels=channels)
@@ -122,7 +122,7 @@ class Discriminator(nn.Module):
         for width in (channels, 2 * channels, 4 * channels, 8 * channels):
             for stride in (1, 2):
                 first = not layers
-                layers.append(nn.Conv2d(inputs, width, 3, stride, padding=1, bias=first))
+                layers.append(nn.Conv2d(inputs, width, 3, stride=stride, padding=1, bias=first))
                 if not first:
                     layers.append(nn.BatchNorm2d(width))
                 layers.append(nn.LeakyReLU(0.2, inplace=True))
@@ -136,7 +136,7 @@ class Discriminator(nn.Module):
 
         Args:
             x (torch.Tensor): RGB patches in NCHW layout.
-            fake (torch.Tensor | None, optional): Generated patches for a discriminator update.
+            fake (torch.Tensor | None): Generated patches for a discriminator update.
 
         Returns:
             torch.Tensor: One logit per patch, with the first batch preceding the second.

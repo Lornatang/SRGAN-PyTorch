@@ -22,78 +22,6 @@ import torch
 from srgan.config import validate_scale
 
 
-def bgr_to_tensor(bgr: np.ndarray | Path, *, normalize: bool = True) -> torch.Tensor:
-    """Convert a BGR array or image file to a CHW RGB tensor.
-
-    Args:
-        bgr (np.ndarray | Path): Unsigned 8-bit HWC image in BGR order or a path to decode.
-        normalize (bool, optional): Scale to [0, 1]. Disable to defer conversion until after batching.
-
-    Returns:
-        torch.Tensor: RGB image in CHW order, as normalized float32 or original uint8.
-
-    Raises:
-        ValueError: If OpenCV cannot decode the file or the input is not an
-            8-bit HWC image with three channels.
-    """
-    if isinstance(bgr, Path):
-        image = cv2.imread(str(bgr), cv2.IMREAD_COLOR)
-        if image is None:
-            raise ValueError(f"Cannot read image: {bgr}")
-        bgr = image
-    if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
-        raise ValueError("Expected an 8-bit BGR image")
-    rgb = torch.from_numpy(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1)
-    return rgb.float().div_(255) if normalize else rgb
-
-
-def tensor_to_bgr(image: torch.Tensor) -> np.ndarray:
-    """Convert a normalized RGB tensor to an OpenCV image.
-
-    Args:
-        image (torch.Tensor): A single RGB image of shape (3, H, W).
-
-    Returns:
-        np.ndarray: An HWC array in BGR order, rounded and clipped to [0, 255] as uint8.
-    """
-    rgb = image.detach().permute(1, 2, 0).float().mul(255).round().clamp(0, 255).byte().cpu().numpy()
-    return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-
-
-def save_image(path: Path, bgr: np.ndarray) -> None:
-    """Save an image and report encoder failures.
-
-    Args:
-        path (Path): Destination including the file extension.
-        bgr (np.ndarray): OpenCV image.
-
-    Raises:
-        OSError: If the parent directory cannot be created or OpenCV reports a failed write.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not cv2.imwrite(str(path), bgr):
-        raise OSError(f"Cannot write image: {path}")
-
-
-def random_crop(image: np.ndarray, size: int, *, rng: random.Random) -> np.ndarray:
-    """Extract a random training patch.
-
-    Args:
-        image (np.ndarray): Decoded uint8 BGR image in HWC layout.
-        size (int): Training patch side in pixels.
-        rng (random.Random): Sample-specific random stream for training.
-
-    Returns:
-        np.ndarray: Square BGR crop with replicated edge padding as needed.
-    """
-    height, width = image.shape[:2]
-    if min(height, width) < size:
-        image = cv2.copyMakeBorder(image, 0, max(0, size - height), 0, max(0, size - width), cv2.BORDER_REPLICATE)
-    top = rng.randint(0, image.shape[0] - size)
-    left = rng.randint(0, image.shape[1] - size)
-    return image[top : top + size, left : left + size]
-
-
 @lru_cache(maxsize=128)
 def _build_bicubic_kernel(length: int, scale: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """Cache antialias weights and reflected indices for one axis.
@@ -118,6 +46,31 @@ def _build_bicubic_kernel(length: int, scale: int, device: torch.device) -> tupl
     return weights.to(device), indices.to(device)
 
 
+def bgr_to_tensor(bgr: np.ndarray | Path, *, normalize: bool = True) -> torch.Tensor:
+    """Convert a BGR array or image file to a CHW RGB tensor.
+
+    Args:
+        bgr (np.ndarray | Path): Unsigned 8-bit HWC image in BGR order or a path to decode.
+        normalize (bool): Scale to [0, 1]. Disable to defer conversion until after batching.
+
+    Returns:
+        torch.Tensor: RGB image in CHW order, as normalized float32 or original uint8.
+
+    Raises:
+        ValueError: If OpenCV cannot decode the file or the input is not an
+            8-bit HWC image with three channels.
+    """
+    if isinstance(bgr, Path):
+        image = cv2.imread(str(bgr), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Cannot read image: {bgr}")
+        bgr = image
+    if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
+        raise ValueError("Expected an 8-bit BGR image")
+    rgb = torch.from_numpy(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)).permute(2, 0, 1)
+    return rgb.float().div_(255) if normalize else rgb
+
+
 def bicubic_downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
     """Generate a low-resolution input with antialiased bicubic filtering.
 
@@ -140,3 +93,50 @@ def bicubic_downsample(image: torch.Tensor, scale: int) -> torch.Tensor:
         weights, indices = _build_bicubic_kernel(image.size(-1), scale, image.device)
         image = image[..., indices] @ weights.to(dtype=image.dtype)
     return image.clamp_(0, 1)
+
+
+def random_crop(image: np.ndarray, size: int, *, rng: random.Random) -> np.ndarray:
+    """Extract a random training patch.
+
+    Args:
+        image (np.ndarray): Decoded uint8 BGR image in HWC layout.
+        size (int): Training patch side in pixels.
+        rng (random.Random): Sample-specific random stream for training.
+
+    Returns:
+        np.ndarray: Square BGR crop with replicated edge padding as needed.
+    """
+    height, width = image.shape[:2]
+    if min(height, width) < size:
+        image = cv2.copyMakeBorder(image, 0, max(0, size - height), left=0, right=max(0, size - width), borderType=cv2.BORDER_REPLICATE)
+    top = rng.randint(0, image.shape[0] - size)
+    left = rng.randint(0, image.shape[1] - size)
+    return image[top : top + size, left : left + size]
+
+
+def save_image(path: Path, bgr: np.ndarray) -> None:
+    """Save an image and report encoder failures.
+
+    Args:
+        path (Path): Destination including the file extension.
+        bgr (np.ndarray): OpenCV image.
+
+    Raises:
+        OSError: If the parent directory cannot be created or OpenCV reports a failed write.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(path), bgr):
+        raise OSError(f"Cannot write image: {path}")
+
+
+def tensor_to_bgr(image: torch.Tensor) -> np.ndarray:
+    """Convert a normalized RGB tensor to an OpenCV image.
+
+    Args:
+        image (torch.Tensor): A single RGB image of shape (3, H, W).
+
+    Returns:
+        np.ndarray: An HWC array in BGR order, rounded and clipped to [0, 255] as uint8.
+    """
+    rgb = image.detach().permute(1, 2, 0).float().mul(255).round().clamp(0, 255).byte().cpu().numpy()
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)

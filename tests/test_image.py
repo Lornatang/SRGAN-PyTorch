@@ -21,11 +21,11 @@ from srgan.utils.image import bgr_to_tensor, bicubic_downsample, random_crop, te
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_bicubic_downsample_matches_individual_images(scale):
+def test_bicubic_downsample_matches_individual_images(scale: int) -> None:
     """Check that batched filtering leaves each image independent.
 
     Args:
-        scale: Reduction factor for each image.
+        scale (int): Reduction factor for each image.
     """
     gt = torch.rand(2, 3, 96, 96)
     lr = bicubic_downsample(gt, scale)
@@ -33,13 +33,13 @@ def test_bicubic_downsample_matches_individual_images(scale):
     torch.testing.assert_close(lr, torch.stack([bicubic_downsample(image, scale) for image in gt]))
 
 
-def test_training_crop_preserves_original_orientation():
+def test_training_crop_preserves_original_orientation() -> None:
     """Use a full-size asymmetric crop to detect an unrequested flip or turn."""
     image = np.arange(96 * 96 * 3, dtype=np.uint8).reshape(96, 96, 3)
     np.testing.assert_array_equal(random_crop(image, 96, rng=random.Random(0)), image)
 
 
-def test_image_conversion_preserves_padded_pixels_and_rounds_rgb():
+def test_image_conversion_preserves_padded_pixels_and_rounds_rgb() -> None:
     """Check edge padding, channel order and rounding to 8-bit pixels."""
     patch = random_crop(np.full((1, 19, 3), [0, 127, 255], np.uint8), 64, rng=random.Random(0))
     assert patch.dtype == np.uint8
@@ -49,7 +49,7 @@ def test_image_conversion_preserves_padded_pixels_and_rounds_rgb():
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_downsampling_clamps_bicubic_overshoot(scale):
+def test_downsampling_clamps_bicubic_overshoot(scale: int) -> None:
     """Verify that filtering a sharp edge keeps pixel values within [0, 1].
 
     Args:
@@ -62,7 +62,7 @@ def test_downsampling_clamps_bicubic_overshoot(scale):
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_downsampling_preserves_linear_interiors(scale):
+def test_downsampling_preserves_linear_interiors(scale: int) -> None:
     """Check half-pixel alignment independently of the resizing implementation.
 
     Args:

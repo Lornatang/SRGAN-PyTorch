@@ -54,7 +54,7 @@ You can also use [local snapshots](docs/experiments.md#local-snapshots).
 
 | Dataset | Split | Use |
 | --- | --- | --- |
-| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `validation` | 4,891 training images |
+| [ChangyuLiu/ImageNet](https://huggingface.co/datasets/ChangyuLiu/ImageNet) | `train` | 100,000 training images |
 | [ChangyuLiu/Set5](https://huggingface.co/datasets/ChangyuLiu/Set5) | `test` | 5 stored bicubic pairs per scale |
 | [ChangyuLiu/Set14](https://huggingface.co/datasets/ChangyuLiu/Set14) | `test` | 14 stored bicubic pairs per scale |
 | [ChangyuLiu/BSD100](https://huggingface.co/datasets/ChangyuLiu/BSD100) | `test` | 100 stored bicubic pairs per scale |
@@ -101,8 +101,8 @@ Train SRResNet first, then fine-tune a generator at the same scale. Both stages 
 
 | Stage | Epochs | Learning rate | Generator objective |
 | --- | ---: | --- | --- |
-| SRResNet | 3,279 | 1e-4 | Pixel MSE |
-| SRGAN | 656 | 1e-4 through epoch 328, then 1e-5 | Scaled VGG19 `relu5_4` feature MSE + 0.001 × adversarial loss |
+| SRResNet | 160 | 1e-4 | Pixel MSE |
+| SRGAN | 32 | 1e-4 through epoch 16, then 1e-5 | Scaled VGG19 `relu5_4` feature MSE + 0.001 × adversarial loss |
 
 ```bash
 python -m pip install -e ".[train]"

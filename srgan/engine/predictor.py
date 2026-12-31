@@ -48,17 +48,17 @@ class Predictor:
         batch_size: int = 1,
         tile_size: int | None = None,
         tile_overlap: int | None = None,
-    ):
+    ) -> None:
         """Load and fuse the generator for full-image or tiled prediction.
 
         Args:
             weights (str | Path): Standalone generator weight file.
-            device (str, optional): CPU, CUDA device or automatic device selection.
-            batch_size (int, optional): Maximum folder batch size. Tiled inference
+            device (str): CPU, CUDA device or automatic device selection.
+            batch_size (int): Maximum folder batch size. Tiled inference
                 processes one image at a time.
-            tile_size (int | None, optional): Side length of the tile interior in input
+            tile_size (int | None): Side length of the tile interior in input
                 pixels. Omit for full-image inference.
-            tile_overlap (int | None, optional): Additional input pixels per edge.
+            tile_overlap (int | None): Additional input pixels per edge.
                 Defaults to a margin based on the number of residual blocks.
 
         Raises:
@@ -88,21 +88,6 @@ class Predictor:
         self.model = generator.to(self.device, dtype=self.dtype)
         if self.device.type == "cuda":
             self.model = self.model.to(memory_format=torch.channels_last)
-
-    @torch.inference_mode()
-    def _predict_batch(self, images: list[torch.Tensor]) -> list[np.ndarray]:
-        """Run a batch of same-sized images through the network.
-
-        Args:
-            images (list[torch.Tensor]): Normalized RGB tensors with equal shape.
-
-        Returns:
-            list[np.ndarray]: Reconstructed BGR arrays.
-        """
-        batch = torch.stack(images).to(self.device, dtype=self.dtype)
-        if self.device.type == "cuda":
-            batch = batch.contiguous(memory_format=torch.channels_last)
-        return [tensor_to_bgr(image) for image in self.model(batch)]
 
     def __call__(self, image: np.ndarray | Path) -> np.ndarray:
         """Upscale one image, using overlapping tiles when configured.
@@ -161,7 +146,7 @@ class Predictor:
                 save_image(Path(output, path.name), self(path))
             return
 
-        for batch in batched(paths, self.batch_size):
+        for batch in batched(paths, self.batch_size, strict=False):
             groups: dict[torch.Size, list[tuple[Path, torch.Tensor]]] = {}
             for path in batch:
                 tensor = bgr_to_tensor(path)
@@ -170,3 +155,18 @@ class Predictor:
                 outputs = self._predict_batch([tensor for _, tensor in group])
                 for (path, _), result in zip(group, outputs, strict=True):
                     save_image(Path(output, path.name), result)
+
+    @torch.inference_mode()
+    def _predict_batch(self, images: list[torch.Tensor]) -> list[np.ndarray]:
+        """Run a batch of same-sized images through the network.
+
+        Args:
+            images (list[torch.Tensor]): Normalized RGB tensors with equal shape.
+
+        Returns:
+            list[np.ndarray]: Reconstructed BGR arrays.
+        """
+        batch = torch.stack(images).to(self.device, dtype=self.dtype)
+        if self.device.type == "cuda":
+            batch = batch.contiguous(memory_format=torch.channels_last)
+        return [tensor_to_bgr(image) for image in self.model(batch)]

@@ -32,11 +32,11 @@ class ContentLoss(nn.Module):
     mean: torch.Tensor
     std: torch.Tensor
 
-    def __init__(self, features: nn.Module | None = None):
+    def __init__(self, features: nn.Module | None = None) -> None:
         """Freeze the feature extractor.
 
         Args:
-            features (nn.Module | None, optional): Custom extractor. Defaults to VGG19 through relu5_4.
+            features (nn.Module | None): Custom extractor. Defaults to VGG19 through relu5_4.
         """
         super().__init__()
         if features is None:

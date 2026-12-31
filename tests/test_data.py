@@ -20,11 +20,11 @@ import pytest
 import torch
 from conftest import encode_image, make_image_pair, write_shard
 
-from srgan.config import BenchmarkSource
+from srgan.config import BenchmarkSource, Config
 from srgan.data.dataset import BenchmarkDataset, TrainingDataset, build_training_data
 
 
-def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
+def test_snapshot_pins_revision_and_uses_selected_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check the requested revision, split, shard order and recorded hashes.
 
     Args:
@@ -46,7 +46,7 @@ def test_snapshot_pins_revision_and_uses_selected_split(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("file", ["test-00000-of-00002.parquet", "test-00001-of-00001.parquet", "test-bad.parquet"])
-def test_dataset_rejects_incomplete_or_malformed_shards(tmp_path, file):
+def test_dataset_rejects_incomplete_or_malformed_shards(tmp_path: Path, file: str) -> None:
     """Check that missing or incorrectly numbered shards are rejected.
 
     Args:
@@ -59,12 +59,12 @@ def test_dataset_rejects_incomplete_or_malformed_shards(tmp_path, file):
 
 
 @pytest.mark.parametrize("expected_count", [1, 3])
-def test_benchmark_dataset_requires_expected_pair_count(tmp_path, expected_count):
+def test_benchmark_dataset_requires_expected_pair_count(tmp_path: Path, expected_count: int) -> None:
     """Reject both missing and excess pairs at the configured scale.
 
     Args:
-        tmp_path: Temporary directory for the Parquet snapshot.
-        expected_count: Number of pairs required by the recipe.
+        tmp_path (Path): Temporary directory for the Parquet snapshot.
+        expected_count (int): Number of pairs required by the recipe.
     """
     write_shard(tmp_path, [make_image_pair("a.png"), make_image_pair("b.png")])
     source = BenchmarkSource(str(tmp_path), expected_count=expected_count)
@@ -84,7 +84,7 @@ def test_benchmark_dataset_requires_expected_pair_count(tmp_path, expected_count
         ({"lr": encode_image(np.zeros((11, 12, 3), np.uint8))}, "size mismatch"),
     ],
 )
-def test_benchmark_dataset_rejects_invalid_pairs(tmp_path, changes, message):
+def test_benchmark_dataset_rejects_invalid_pairs(tmp_path: Path, changes: dict, message: str) -> None:
     """Check that malformed benchmark pairs produce a specific diagnostic.
 
     Args:
@@ -97,7 +97,7 @@ def test_benchmark_dataset_rejects_invalid_pairs(tmp_path, changes, message):
         BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)[0]
 
 
-def test_dataset_rejects_missing_columns_and_splits(tmp_path):
+def test_dataset_rejects_missing_columns_and_splits(tmp_path: Path) -> None:
     """Check the errors for a missing column and an unavailable split.
 
     Args:
@@ -112,11 +112,11 @@ def test_dataset_rejects_missing_columns_and_splits(tmp_path):
         BenchmarkDataset(BenchmarkSource(str(tmp_path), "train"), 2)
 
 
-def test_benchmark_dataset_uses_recipe_constraints(tmp_path):
+def test_benchmark_dataset_uses_recipe_constraints(tmp_path: Path) -> None:
     """Apply the configured degradation and pair count to a real-image benchmark.
 
     Args:
-        tmp_path: Temporary local snapshot parent.
+        tmp_path (Path): Temporary local snapshot parent.
     """
     root = Path(tmp_path, "Paired")
     write_shard(root, [make_image_pair() | {"degradation": "real"}])
@@ -124,7 +124,7 @@ def test_benchmark_dataset_uses_recipe_constraints(tmp_path):
     assert len(BenchmarkDataset(source, 2)) == 1
 
 
-def test_benchmark_dataset_rejects_duplicate_filenames(tmp_path):
+def test_benchmark_dataset_rejects_duplicate_filenames(tmp_path: Path) -> None:
     """Check that filenames differing only in case are treated as duplicates.
 
     Args:
@@ -135,7 +135,7 @@ def test_benchmark_dataset_rejects_duplicate_filenames(tmp_path):
         BenchmarkDataset(BenchmarkSource(str(tmp_path)), 2)
 
 
-def test_benchmark_dataset_reads_stored_pairs_at_requested_scale(tmp_path):
+def test_benchmark_dataset_reads_stored_pairs_at_requested_scale(tmp_path: Path) -> None:
     """Verify that the selected scale preserves the stored input and target pixels.
 
     Args:
@@ -147,17 +147,17 @@ def test_benchmark_dataset_reads_stored_pairs_at_requested_scale(tmp_path):
     assert data[0]["lr"].min() == 1 and data[0]["gt"].max() == 0
 
 
-def test_training_dataset_requires_one_global_batch(sample_config):
+def test_training_dataset_requires_one_global_batch(sample_config: Config) -> None:
     """Reject a training split smaller than one global batch.
 
     Args:
-        sample_config: Recipe with three training images.
+        sample_config (Config): Recipe with three training images.
     """
     with pytest.raises(ValueError, match="global batch"):
         TrainingDataset(replace(sample_config, data=replace(sample_config.data, batch_size=4)))
 
 
-def test_training_data_uses_all_originals_and_stored_validation_pairs(sample_config):
+def test_training_data_uses_all_originals_and_stored_validation_pairs(sample_config: Config) -> None:
     """Keep every original for repeatable crops and use the stored benchmark inputs.
 
     Args:
@@ -180,7 +180,7 @@ def test_training_data_uses_all_originals_and_stored_validation_pairs(sample_con
     torch.testing.assert_close(train.dataset[0]["gt"], initial)
 
 
-def test_validation_batches_group_by_shape_and_rank(sample_config, tmp_path):
+def test_validation_batches_group_by_shape_and_rank(sample_config: Config, tmp_path: Path) -> None:
     """Group pairs by both dimensions and partition them without padding across ranks.
 
     Args:
@@ -206,11 +206,11 @@ def test_validation_batches_group_by_shape_and_rank(sample_config, tmp_path):
     assert sorted(validation) == [row["filename"] for row in rows]
 
 
-def test_training_partitions_global_batch_across_ranks(sample_config):
+def test_training_partitions_global_batch_across_ranks(sample_config: Config) -> None:
     """Check that both ranks together consume exactly one global batch.
 
     Args:
-        sample_config: Three training originals and a global batch of two.
+        sample_config (Config): Three training originals and a global batch of two.
     """
     device = torch.device("cpu")
     full, _, _ = build_training_data(sample_config, device)
@@ -224,11 +224,11 @@ def test_training_partitions_global_batch_across_ranks(sample_config):
         build_training_data(sample_config, device, world_size=3)
 
 
-def test_training_batches_contain_uint8_crops(sample_config):
+def test_training_batches_contain_uint8_crops(sample_config: Config) -> None:
     """Keep high-resolution crops in uint8 until the training device receives them.
 
     Args:
-        sample_config: Training recipe with 96-pixel crops.
+        sample_config (Config): Training recipe with 96-pixel crops.
     """
     train, _, _ = build_training_data(sample_config, torch.device("cpu"))
     batch = next(iter(train))

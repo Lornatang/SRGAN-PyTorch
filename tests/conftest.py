@@ -22,7 +22,7 @@ import pytest
 from srgan.config import BenchmarkSource, Config, DataConfig, DatasetSource, EvaluationConfig, ModelConfig, OptimizerConfig, TrainingConfig
 
 
-def encode_image(image):
+def encode_image(image: np.ndarray) -> dict:
     """Encode an image as a Hugging Face image cell.
 
     Args:
@@ -40,7 +40,7 @@ def write_shard(root: Path, rows: list[dict], file: str = "test-00000-of-00001.p
     Args:
         root (Path): Snapshot root directory.
         rows (list[dict]): Records to serialize in order.
-        file (str, optional): Shard filename. Defaults to a single test shard.
+        file (str): Shard filename. Defaults to a single test shard.
 
     Returns:
         Path: Path to the written shard.
@@ -51,13 +51,13 @@ def write_shard(root: Path, rows: list[dict], file: str = "test-00000-of-00001.p
     return path
 
 
-def make_image_pair(name="a.png", scale=2, value=127):
+def make_image_pair(name: str = "a.png", scale: int = 2, value: int = 127) -> dict:
     """Build a constant-color benchmark pair at the requested scale.
 
     Args:
-        name (str, optional): Filename stored with the pair. Defaults to a.png.
-        scale (int, optional): Ratio of target to input dimensions. Defaults to 2.
-        value (int, optional): Intensity shared by all channels. Defaults to 127.
+        name (str): Filename stored with the pair. Defaults to a.png.
+        scale (int): Ratio of target to input dimensions. Defaults to 2.
+        value (int): Intensity shared by all channels. Defaults to 127.
 
     Returns:
         dict: Benchmark row with embedded low-resolution and ground truth images.
@@ -72,7 +72,7 @@ def make_image_pair(name="a.png", scale=2, value=127):
 
 
 @pytest.fixture
-def sample_config(tmp_path):
+def sample_config(tmp_path: Path) -> Config:
     """Create a small training recipe with two synthetic benchmarks.
 
     Args:
@@ -86,12 +86,12 @@ def sample_config(tmp_path):
     originals = Path(tmp_path, "originals")
     benchmark_a = Path(tmp_path, "A")
     benchmark_b = Path(tmp_path, "B")
-    write_shard(originals, rows, "validation-00000-of-00001.parquet")
+    write_shard(originals, rows, "train-00000-of-00001.parquet")
     write_shard(benchmark_a, [make_image_pair(scale=scale, value=0) for scale in (2, 4, 8)])
     write_shard(benchmark_b, [make_image_pair(name, scale, value) for scale in (2, 4, 8) for name, value in (("a.png", 127), ("b.png", 230))])
     return Config(
         model=ModelConfig(scale=2, channels=8, blocks=1),
-        data=DataConfig(train=DatasetSource(str(originals), "validation"), workers=0, batch_size=2),
+        data=DataConfig(train=DatasetSource(str(originals), "train"), workers=0, batch_size=2),
         train=TrainingConfig(epochs=1),
         optimizer=OptimizerConfig(milestones=(1,)),
         evaluation=EvaluationConfig(benchmarks=(BenchmarkSource(str(benchmark_a)), BenchmarkSource(str(benchmark_b)))),

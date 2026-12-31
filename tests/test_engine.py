@@ -29,7 +29,7 @@ import yaml
 from torch import nn
 
 from srgan import Predictor, evaluate, load_config, train
-from srgan.config import LossConfig
+from srgan.config import Config, LossConfig
 from srgan.engine.runtime import TrainingContext
 from srgan.engine.trainer import Trainer
 from srgan.models.networks import Generator
@@ -39,7 +39,7 @@ from srgan.utils.image import bgr_to_tensor, tensor_to_bgr
 CPU = TrainingContext(torch.device("cpu"))
 
 
-def make_srgan_config(sample_config):
+def make_srgan_config(sample_config: Config) -> Config:
     """Initialize an adversarial recipe from a synthetic SRResNet export.
 
     Args:
@@ -54,7 +54,7 @@ def make_srgan_config(sample_config):
     return replace(sample_config, model=replace(model, stage="srgan", initial_weights=str(path)), loss=LossConfig(0, 1, 0.001))
 
 
-def test_srresnet_uses_pixel_loss_only(sample_config, monkeypatch):
+def test_srresnet_uses_pixel_loss_only(sample_config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
     """Avoid constructing VGG and the discriminator during pretraining.
 
     Args:
@@ -71,7 +71,7 @@ def test_srresnet_uses_pixel_loss_only(sample_config, monkeypatch):
     assert trainer.progress.generator_updates == 1 and trainer.progress.discriminator_updates == 0
 
 
-def test_generator_update_preserves_discriminator_statistics(sample_config):
+def test_generator_update_preserves_discriminator_statistics(sample_config: Config) -> None:
     """Check the VGG54 objective and discriminator statistics during alternating updates.
 
     Args:
@@ -89,7 +89,7 @@ def test_generator_update_preserves_discriminator_statistics(sample_config):
     assert trainer.progress.generator_updates == trainer.progress.discriminator_updates == 1
 
 
-def test_training_requires_initial_generator_for_fresh_srgan(sample_config):
+def test_training_requires_initial_generator_for_fresh_srgan(sample_config: Config) -> None:
     """Fail before downloading weights or training data if the initialization is missing.
 
     Args:
@@ -103,13 +103,13 @@ def test_training_requires_initial_generator_for_fresh_srgan(sample_config):
 
 
 @pytest.mark.parametrize("field,value", [("scale", 4), ("channels", 16), ("blocks", 2)])
-def test_initial_weights_require_matching_architecture(sample_config, field, value):
+def test_initial_weights_require_matching_architecture(sample_config: Config, field: str, value: int) -> None:
     """Reject an initial generator whose construction differs from the recipe.
 
     Args:
-        sample_config: Base recipe matching the saved generator.
-        field: Architecture setting to change.
-        value: Valid but incompatible replacement.
+        sample_config (Config): Base recipe matching the saved generator.
+        field (str): Architecture setting to change.
+        value (int): Valid but incompatible replacement.
     """
     recipe = make_srgan_config(sample_config)
     changed = replace(recipe.model, **{field: value})
@@ -117,7 +117,7 @@ def test_initial_weights_require_matching_architecture(sample_config, field, val
         Trainer(replace(recipe, model=changed), CPU, features=nn.Identity())
 
 
-def test_trainer_counts_only_successful_updates(sample_config, monkeypatch):
+def test_trainer_counts_only_successful_updates(sample_config: Config, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that a skipped optimizer step leaves update counters and EMA unchanged.
 
     Args:
@@ -132,7 +132,7 @@ def test_trainer_counts_only_successful_updates(sample_config, monkeypatch):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA fused Adam")
-def test_trainer_skips_fused_adam_and_ema_on_overflow(sample_config):
+def test_trainer_skips_fused_adam_and_ema_on_overflow(sample_config: Config) -> None:
     """Check that a skipped fused step leaves both counters unchanged.
 
     Args:
@@ -148,7 +148,7 @@ def test_trainer_skips_fused_adam_and_ema_on_overflow(sample_config):
 
 
 @pytest.mark.parametrize("stage", ["srresnet", "srgan"])
-def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
+def test_training_resumes_from_epoch_checkpoint(sample_config: Config, tmp_path: Path, stage: str) -> None:
     """Check saved metrics and training state before and after resuming for one epoch.
 
     Args:
@@ -207,12 +207,12 @@ def test_training_resumes_from_epoch_checkpoint(sample_config, tmp_path, stage):
     assert any(not torch.equal(value, first["states"]["generator"][name]) for name, value in last["states"]["generator"].items() if "weight" in name)
 
 
-def test_invalid_resume_preserves_artifacts(sample_config, tmp_path):
+def test_invalid_resume_preserves_artifacts(sample_config: Config, tmp_path: Path) -> None:
     """Reject an already completed run before repairing or appending any files.
 
     Args:
-        sample_config: One-epoch training recipe.
-        tmp_path: Isolated experiment directory.
+        sample_config (Config): One-epoch training recipe.
+        tmp_path (Path): Isolated experiment directory.
     """
     run = train(sample_config, output=tmp_path, device="cpu")
     checkpoint = Path(run, "last.pt")
@@ -224,13 +224,13 @@ def test_invalid_resume_preserves_artifacts(sample_config, tmp_path):
     assert {file: file.read_bytes() for file in run.rglob("*") if file.is_file()} == before
 
 
-def test_resume_repairs_interrupted_epoch(sample_config, tmp_path, monkeypatch):
+def test_resume_repairs_interrupted_epoch(sample_config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Reconcile derived files with the last durable checkpoint after an interrupted save.
 
     Args:
-        sample_config: Tiny one-epoch training recipe.
-        tmp_path: Isolated training output.
-        monkeypatch: Simulates a failed second checkpoint write.
+        sample_config (Config): Tiny one-epoch training recipe.
+        tmp_path (Path): Isolated training output.
+        monkeypatch (pytest.MonkeyPatch): Simulates a failed second checkpoint write.
     """
     run = train(sample_config, device="cpu", output=tmp_path)
     best = Path(run, "best.pt")
@@ -240,12 +240,12 @@ def test_resume_repairs_interrupted_epoch(sample_config, tmp_path, monkeypatch):
     extended = replace(sample_config, train=replace(sample_config.train, epochs=2))
     save = torch.save
 
-    def fail_checkpoint(payload, destination):
+    def fail_checkpoint(payload: dict, destination: Path) -> None:
         """Simulate a partial write only when saving the full training state.
 
         Args:
-            payload: Training checkpoint or portable network.
-            destination: Staged output file.
+            payload (dict): Training checkpoint or portable network.
+            destination (Path): Staged output file.
         """
         if "progress" in payload:
             destination.write_bytes(b"incomplete")
@@ -268,7 +268,7 @@ def test_resume_repairs_interrupted_epoch(sample_config, tmp_path, monkeypatch):
     assert best.read_bytes() == Path(run, "best_psnr.pt").read_bytes()
 
 
-def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
+def test_resume_rejects_changed_extractor_or_snapshot(sample_config: Config, tmp_path: Path) -> None:
     """Check that a changed feature extractor or data snapshot prevents resume.
 
     Args:
@@ -281,10 +281,10 @@ def test_resume_rejects_changed_extractor_or_snapshot(sample_config, tmp_path):
         trainer._save_epoch_checkpoint(tmp_path, {"mean": {"psnr": 25, "ssim": 0.8}, "datasets": {}}, executor).result()
     for features, digest in [(nn.Identity(), "abc"), (nn.AvgPool2d(2), "different")]:
         with pytest.raises(ValueError, match="configuration"):
-            Trainer(cfg, CPU, Path(tmp_path, "last.pt"), features, metadata={"sha256": digest})
+            Trainer(cfg, CPU, Path(tmp_path, "last.pt"), features=features, metadata={"sha256": digest})
 
 
-def test_checkpoint_tracks_best_psnr_and_lpips(sample_config, tmp_path, monkeypatch):
+def test_checkpoint_tracks_best_psnr_and_lpips(sample_config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify that LPIPS selection keeps the lowest distance and tracks peak PSNR separately.
 
     Args:
@@ -304,7 +304,7 @@ def test_checkpoint_tracks_best_psnr_and_lpips(sample_config, tmp_path, monkeypa
         assert load_weights(Path(tmp_path, f"{name}.pt")).output.bias.eq(value).all()
 
 
-def test_evaluation_selects_benchmarks_and_averages_scores(sample_config, tmp_path):
+def test_evaluation_selects_benchmarks_and_averages_scores(sample_config: Config, tmp_path: Path) -> None:
     """Check dataset selection, saved predictions and equal weighting across benchmarks.
 
     Args:
@@ -323,7 +323,7 @@ def test_evaluation_selects_benchmarks_and_averages_scores(sample_config, tmp_pa
 
 
 @pytest.mark.parametrize("workers", [0, 1])
-def test_resumed_training_matches_continuous_run(sample_config, tmp_path, workers):
+def test_resumed_training_matches_continuous_run(sample_config: Config, tmp_path: Path, workers: int) -> None:
     """Compare the final states and progress of resumed and uninterrupted runs.
 
     Args:
@@ -344,7 +344,7 @@ def test_resumed_training_matches_continuous_run(sample_config, tmp_path, worker
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not torch.distributed.is_gloo_available(), reason="Requires Linux with Gloo")
-def test_distributed_training_restores_both_ranks(sample_config, tmp_path):
+def test_distributed_training_restores_both_ranks(sample_config: Config, tmp_path: Path) -> None:
     """Exercise both DDP optimizers and an empty benchmark shard with two CPU ranks.
 
     Args:
@@ -378,7 +378,7 @@ def test_distributed_training_restores_both_ranks(sample_config, tmp_path):
 
 
 @pytest.mark.parametrize("buffers", [False, True])
-def test_trainer_exports_ema_generator(sample_config, tmp_path, buffers):
+def test_trainer_exports_ema_generator(sample_config: Config, tmp_path: Path, buffers: bool) -> None:
     """Verify that exported weights and batch normalization buffers match the EMA model.
 
     Args:
@@ -400,20 +400,22 @@ def test_trainer_exports_ema_generator(sample_config, tmp_path, buffers):
     assert torch.equal(exported["fusion.1.running_mean"], states["generator"]["fusion.1.running_mean"]) != buffers
 
 
-def test_cli_import_does_not_load_torch():
+def test_cli_import_does_not_load_torch() -> None:
     """Verify that importing the CLI leaves PyTorch unloaded."""
     result = check_output([sys.executable, "-c", "import sys; import srgan.cli; print('torch' in sys.modules)"], text=True)
     assert result.strip() == "False"
 
 
-def test_cli_runs_training_evaluation_and_prediction(sample_config, tmp_path, monkeypatch, capsys):
+def test_cli_runs_training_evaluation_and_prediction(
+    sample_config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """Exercise training, benchmark selection and tiled prediction through the CLI.
 
     Args:
         sample_config (Config): Base recipe with a small generator and synthetic data.
         tmp_path (Path): Working directory for the recipe, runs and images.
         monkeypatch (pytest.MonkeyPatch): Changes the working directory for this test.
-        capsys (pytest.CaptureFixture): Captures the training log and evaluation JSON.
+        capsys (pytest.CaptureFixture[str]): Captures the training log and evaluation JSON.
     """
     from srgan.cli import main
 
@@ -432,11 +434,11 @@ def test_cli_runs_training_evaluation_and_prediction(sample_config, tmp_path, mo
     assert cv2.imread("out.png").shape == (50, 74, 3)
 
 
-def test_prediction_clips_and_rounds_output_pixels(tmp_path):
+def test_prediction_clips_and_rounds_output_pixels(tmp_path: Path) -> None:
     """Map invalid RGB intensities and a half tone to exact BGR bytes.
 
     Args:
-        tmp_path: Temporary directory for the constant-output generator.
+        tmp_path (Path): Temporary directory for the constant-output generator.
     """
     model = Generator(2, 8, 1)
     with torch.no_grad():
@@ -449,7 +451,7 @@ def test_prediction_clips_and_rounds_output_pixels(tmp_path):
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_predictor_preserves_pixels_after_fusion_and_tiling(tmp_path, scale):
+def test_predictor_preserves_pixels_after_fusion_and_tiling(tmp_path: Path, scale: int) -> None:
     """Compare fused and tiled predictions with the original network to within one intensity level.
 
     Args:
@@ -477,7 +479,7 @@ def test_predictor_preserves_pixels_after_fusion_and_tiling(tmp_path, scale):
     np.testing.assert_array_equal(cv2.imread(str(output)), full)
 
 
-def test_predictor_batches_mixed_sizes(tmp_path, monkeypatch):
+def test_predictor_batches_mixed_sizes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Check that folder prediction batches only images of the same size.
 
     Args:
@@ -499,7 +501,7 @@ def test_predictor_batches_mixed_sizes(tmp_path, monkeypatch):
     assert len(list(output.glob("*.png"))) == 3
 
 
-def test_small_model_overfits_one_pair(sample_config):
+def test_small_model_overfits_one_pair(sample_config: Config) -> None:
     """Check that repeated updates on a single pair reduce reconstruction loss.
 
     Args:

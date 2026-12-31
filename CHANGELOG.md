@@ -14,7 +14,7 @@
 - Use the same dependency lock for local development and CI.
 - Recover CSV history and best generators from training checkpoints after a failed write. Preserve original run metadata and record each launch.
 
-- Use all 4,891 ImageNet originals for training. Run SRResNet for 3,279 epochs and SRGAN for two 328-epoch phases.
+- Train on 100,000 ImageNet images for 160 SRResNet epochs and two 16-epoch SRGAN phases.
 - Switched SRGAN to post-ReLU VGG19 features scaled by 1/12.75 and adversarial loss. Kept RGB in [0, 1] and EMA for validation and export.
 - Added `--initial-weights` for fine-tuning an SRResNet export. Fresh SRGAN runs require an initial generator.
 - Added `ChangyuLiu/BSD100` and reported PSNR and SSIM for all six v1.0.0 generators.

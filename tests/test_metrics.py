@@ -20,7 +20,7 @@ import torch
 from srgan.metrics.quality import compute_psnr_ssim, load_lpips_model
 
 
-def test_image_metrics_preserve_per_image_scores_and_negative_ssim():
+def test_image_metrics_preserve_per_image_scores_and_negative_ssim() -> None:
     """Distinguish identical and inverted checkerboards in one batch."""
     tiles = torch.arange(64) // 4
     gt = ((tiles[:, None] + tiles) % 2).float().expand(2, 3, 64, 64).contiguous()
@@ -32,7 +32,7 @@ def test_image_metrics_preserve_per_image_scores_and_negative_ssim():
 
 
 @pytest.mark.parametrize("y_only", [True, False])
-def test_ssim_matches_luminance_term_on_constant_images(y_only):
+def test_ssim_matches_luminance_term_on_constant_images(y_only: bool) -> None:
     """Check the analytic SSIM of two uniform images across the full intensity range.
 
     Args:
@@ -50,7 +50,7 @@ def test_ssim_matches_luminance_term_on_constant_images(y_only):
     torch.testing.assert_close(ssim.double(), expected, atol=1e-7, rtol=0)
 
 
-def test_psnr_excludes_border_and_uses_bt601():
+def test_psnr_excludes_border_and_uses_bt601() -> None:
     """Check BT.601 red-channel contribution and border exclusion."""
     gt = torch.zeros(1, 3, 32, 32)
     sr = gt.clone()
@@ -60,11 +60,11 @@ def test_psnr_excludes_border_and_uses_bt601():
     assert psnr.item() == pytest.approx(-20 * np.log10(65.481 / 255), abs=1e-5)
 
 
-def test_lpips_loads_verified_calibration_offline(monkeypatch):
+def test_lpips_loads_verified_calibration_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the packaged calibration with a local SqueezeNet trunk.
 
     Args:
-        monkeypatch: Replace the network download with an untrained backbone.
+        monkeypatch (pytest.MonkeyPatch): Replace the network download with an untrained backbone.
     """
     from torchvision.models import squeezenet1_1
 

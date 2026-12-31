@@ -23,7 +23,7 @@ from srgan.models.networks import Discriminator, Generator
 
 
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_generator_upscales_by_requested_factor(scale):
+def test_generator_upscales_by_requested_factor(scale: int) -> None:
     """Check non-square outputs and the upsampling keys used by published weights.
 
     Args:
@@ -37,7 +37,7 @@ def test_generator_upscales_by_requested_factor(scale):
     assert torch.isfinite(output).all()
 
 
-def test_discriminator_scores_each_crop():
+def test_discriminator_scores_each_crop() -> None:
     """Produce a single logit per 96-pixel training crop."""
     net = Discriminator(channels=4).eval()
     real, fake = torch.rand(2, 3, 96, 96), torch.rand(2, 3, 96, 96)
@@ -45,7 +45,7 @@ def test_discriminator_scores_each_crop():
     torch.testing.assert_close(net(real, fake), torch.cat((net(real), net(fake))))
 
 
-def test_content_loss_backpropagates_only_to_generated_pixels():
+def test_content_loss_backpropagates_only_to_generated_pixels() -> None:
     """Keep the feature extractor frozen while training the generator."""
     features = nn.Conv2d(3, 4, 1)
     loss = ContentLoss(features)
@@ -59,7 +59,7 @@ def test_content_loss_backpropagates_only_to_generated_pixels():
     assert not features.weight.requires_grad and features.weight.grad is None
 
 
-def test_content_loss_includes_final_relu(monkeypatch):
+def test_content_loss_includes_final_relu(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use VGG19 activations through relu5_4 before the last pooling layer.
 
     Args:
@@ -70,7 +70,7 @@ def test_content_loss_includes_final_relu(monkeypatch):
     assert len(ContentLoss().features) == 36
 
 
-def test_content_loss_normalizes_rgb_and_scales_feature_distance():
+def test_content_loss_normalizes_rgb_and_scales_feature_distance() -> None:
     """Check RGB normalization and the squared VGG scaling with a known channel."""
     feature = nn.Conv2d(3, 1, 1, bias=False)
     with torch.no_grad():
@@ -80,7 +80,7 @@ def test_content_loss_normalizes_rgb_and_scales_feature_distance():
     assert loss(red, torch.zeros_like(red)).item() == pytest.approx((1 / (0.229 * 12.75)) ** 2)
 
 
-def test_generator_preserves_gradients_outside_rgb_range():
+def test_generator_preserves_gradients_outside_rgb_range() -> None:
     """Check that reconstruction gradients correct predictions outside [0, 1]."""
     model = Generator(2, 4, 1)
     with torch.no_grad():
@@ -91,7 +91,7 @@ def test_generator_preserves_gradients_outside_rgb_range():
     assert model.output.bias.grad[0] < 0 and model.output.bias.grad[2] > 0
 
 
-def test_discriminator_accepts_non_default_patch():
+def test_discriminator_accepts_non_default_patch() -> None:
     """Check larger patches and preserve the original classifier scores for 96-pixel crops."""
     net = Discriminator(4).eval()
     large = torch.zeros(2, 3, 128, 128)

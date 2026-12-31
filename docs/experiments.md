@@ -11,12 +11,12 @@ the embedded bytes for each requested sample.
 
 | Source | Split | Revision | Columns |
 | --- | --- | --- | --- |
-| [ImageNet][imagenet] | `validation` | `2eeae33e131bf1db85641c447f20e2a5575480d1` | `filename`, `image` |
+| [ImageNet][imagenet] | `train` | `4c595879ec3803f9f5d8458a6f7f0e9e97d856aa` | `filename`, `image` |
 | [Set5][set5] | `test` | `dc763738f41206a7f195831e50f0cf16a4abd051` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 | [Set14][set14] | `test` | `8dda982e72f45629547286319c2d10c7fd393d53` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 | [BSD100][bsd100] | `test` | `fd7f0f514e6ca10583505ecafc6af7e74d4d6af0` | `filename`, `scale`, `degradation`, `lr`, `gt` |
 
-[imagenet]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/tree/2eeae33e131bf1db85641c447f20e2a5575480d1
+[imagenet]: https://huggingface.co/datasets/ChangyuLiu/ImageNet/tree/4c595879ec3803f9f5d8458a6f7f0e9e97d856aa
 [set5]: https://huggingface.co/datasets/ChangyuLiu/Set5/tree/dc763738f41206a7f195831e50f0cf16a4abd051
 [set14]: https://huggingface.co/datasets/ChangyuLiu/Set14/tree/8dda982e72f45629547286319c2d10c7fd393d53
 [bsd100]: https://huggingface.co/datasets/ChangyuLiu/BSD100/tree/fd7f0f514e6ca10583505ecafc6af7e74d4d6af0
@@ -26,9 +26,9 @@ Point `dataset` at the repository or the local snapshot root. The reader looks i
 The pinned snapshots have the following layout.
 
 ```text
-ImageNet/data/validation-00000-of-00003.parquet
-ImageNet/data/validation-00001-of-00003.parquet
-ImageNet/data/validation-00002-of-00003.parquet
+ImageNet/data/train-00000-of-00025.parquet
+...
+ImageNet/data/train-00024-of-00025.parquet
 Set5/data/test-00000-of-00001.parquet
 Set14/data/test-00000-of-00001.parquet
 BSD100/data/test-00000-of-00001.parquet
@@ -53,7 +53,7 @@ In a copy of a recipe, replace the dataset entries with local snapshot directori
 data:
   train:
     dataset: /data/ImageNet
-    split: validation
+    split: train
   batch_size: 16
   patch_size: 96
   workers: 4
@@ -85,8 +85,8 @@ the split and schema on load. Images are decoded as they are read. For evaluatio
 
 ### Training and validation
 
-The ImageNet classification split is called `validation`. All 4,891 originals in the pinned snapshot
-belong to the training pool. A custom training split must contain at least one global batch.
+The ImageNet `train` split contains 25 shards of 4,000 RGB JPEGs each, about 11.48 GB in total.
+All 100,000 images belong to the training pool. A custom training split must contain at least one global batch.
 
 Each training crop is determined by the seed, epoch and filename. Crops preserve the original orientation.
 Short axes are extended by repeating edge pixels. OpenCV decodes BGR and the loader converts it to RGB
@@ -116,15 +116,14 @@ The 4× recipes follow [Ledig et al., Sections 2.2 and 3.2–3.4](https://arxiv.
 The project also provides 2× and 8×, uses the pinned ImageNet subset and keeps RGB targets in [0, 1].
 Each recipe specifies fixed epoch counts and uses the global batch size across ranks.
 
-With 4,891 training images and a batch size of 16, each epoch has 305 full batches.
-The sampler shuffles the data each epoch and drops the last 11 images of that permutation.
-For the default recipes, each phase rounds its target batch count up to whole epochs.
+With 100,000 training images and a global batch size of 16, each epoch has 6,250 full batches.
+The sampler shuffles the training split each epoch. The learning rate drops after epoch 16 of SRGAN.
 
 | Phase | Target updates | Epochs | Scheduled batches | Adam learning rate |
 | --- | ---: | ---: | ---: | ---: |
-| SRResNet | 1,000,000 | 1–3,279 | 1,000,095 | 1e-4 |
-| SRGAN before decay | 100,000 | 1–328 | 100,040 | 1e-4 |
-| SRGAN after decay | 100,000 | 329–656 | 100,040 | 1e-5 |
+| SRResNet | 1,000,000 | 1–160 | 1,000,000 | 1e-4 |
+| SRGAN before decay | 100,000 | 1–16 | 100,000 | 1e-4 |
+| SRGAN after decay | 100,000 | 17–32 | 100,000 | 1e-5 |
 
 If the dataset size or global batch size changes, recompute the budgets with
 `ceil(target_updates / floor(rows / batch_size))` per phase. Set `train.epochs` to the sum

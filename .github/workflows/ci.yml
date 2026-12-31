@@ -86,5 +86,8 @@ jobs:
           for stage in ("srgan", "srresnet"):
               for scale in (2, 4, 8):
                   name = f"{stage}-x{scale}"
-                  assert load_config(name).name == name
+                  recipe = load_config(name)
+                  assert recipe.name == name
+                  assert recipe.data.train.dataset == "ChangyuLiu/ImageNet" and recipe.data.train.split == "train"
+                  assert recipe.train.epochs == (32 if stage == "srgan" else 160)
           PY

@@ -36,7 +36,7 @@ BENCHMARK = BenchmarkSource("org/test")
 
 @pytest.mark.parametrize("stage", ["srresnet", "srgan"])
 @pytest.mark.parametrize("scale", [2, 4, 8])
-def test_config_round_trips_published_recipes(stage, scale, tmp_path):
+def test_config_round_trips_published_recipes(stage: str, scale: int, tmp_path: Path) -> None:
     """Check the published recipe settings and round-trip them through YAML.
 
     Args:
@@ -48,8 +48,8 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     assert config.name == f"{stage}-x{scale}"
     assert config.model.scale == scale and config.model.stage == stage
     assert config.data.train.dataset == "ChangyuLiu/ImageNet"
-    assert config.data.train.split == "validation"
-    assert config.data.train.revision
+    assert config.data.train.split == "train"
+    assert config.data.train.revision == "4c595879ec3803f9f5d8458a6f7f0e9e97d856aa"
     assert config.data.prefetch_factor == 2 and config.data.validation_batch_size == 8
     assert [src.expected_count for src in config.evaluation.benchmarks] == [5, 14, 100]
     assert all(src.degradation == "bicubic" for src in config.evaluation.benchmarks)
@@ -60,21 +60,22 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
     assert config.data.patch_size == 96 and config.data.batch_size == 16
     assert config.train.ema_decay == 0.999 and not config.train.ema_buffers
     assert config.optimizer.lr == 1e-4
-    batches = 4891 // config.data.batch_size
+    batches = 100_000 // config.data.batch_size
+    assert batches == 6250
     if stage == "srgan":
         assert config.loss == LossConfig(0, 1, 0.001)
         assert config.model.initial_weights == f"results/pretrained_models/srresnet-x{scale}.pt"
         assert config.evaluation.selection_metric == "lpips"
-        assert config.train.epochs == 656 and config.optimizer.milestones == (328,)
+        assert config.train.epochs == 32 and config.optimizer.milestones == (16,)
         assert config.optimizer.gamma == 0.1
         first = config.optimizer.milestones[0]
         for duration in (first, config.train.epochs - first):
-            assert (duration - 1) * batches < 100_000 <= duration * batches
+            assert duration * batches == 100_000
     else:
         assert config.evaluation.selection_metric == "psnr"
         assert config.loss == LossConfig(1, 0, 0) and not config.optimizer.milestones
-        assert config.train.epochs == 3279
-        assert (config.train.epochs - 1) * batches < 1_000_000 <= config.train.epochs * batches
+        assert config.train.epochs == 160
+        assert config.train.epochs * batches == 1_000_000
     saved = Path(tmp_path, "recipe.yaml")
     saved.write_text(yaml.safe_dump(asdict(config)))
     assert load_config(saved) == config
@@ -106,12 +107,12 @@ def test_config_round_trips_published_recipes(stage, scale, tmp_path):
         (LossConfig, {"adversarial": -1}),
     ],
 )
-def test_config_section_rejects_invalid_values(section, values):
+def test_config_section_rejects_invalid_values(section: type, values: dict) -> None:
     """Validate individual sections before assembling a recipe.
 
     Args:
-        section: Configuration class to instantiate.
-        values: Invalid field values.
+        section (type): Configuration class to instantiate.
+        values (dict): Invalid field values.
     """
     with pytest.raises(ValueError):
         section(**values)
@@ -127,11 +128,11 @@ def test_config_section_rejects_invalid_values(section, values):
         {"model": ModelConfig(stage="srgan"), "loss": LossConfig(1, 1, 0.001)},
     ],
 )
-def test_config_rejects_incompatible_sections(options):
+def test_config_rejects_incompatible_sections(options: dict) -> None:
     """Reject valid sections that conflict with the model stage or scale.
 
     Args:
-        options: Section overrides for the base recipe.
+        options (dict): Section overrides for the base recipe.
     """
     with pytest.raises(ValueError):
         Config(**({"data": DataConfig(TRAIN), "evaluation": EvaluationConfig((BENCHMARK,))} | options))
@@ -150,7 +151,7 @@ def test_config_rejects_incompatible_sections(options):
         "evaluation: {}",
     ],
 )
-def test_load_config_rejects_invalid_yaml(tmp_path, bad):
+def test_load_config_rejects_invalid_yaml(tmp_path: Path, bad: str) -> None:
     """Check that the loader identifies invalid fields and malformed sections.
 
     Args:
@@ -165,7 +166,7 @@ def test_load_config_rejects_invalid_yaml(tmp_path, bad):
         load_config(path)
 
 
-def test_resume_settings_require_matching_benchmarks(sample_config):
+def test_resume_settings_require_matching_benchmarks(sample_config: Config) -> None:
     """Require the same selection benchmarks while allowing loader tuning.
 
     Args:

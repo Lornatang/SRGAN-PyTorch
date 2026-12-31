@@ -27,26 +27,6 @@ CHECKSUMS = {
 }
 
 
-@contextmanager
-def stage_output_file(path: Path) -> Iterator[Path]:
-    """Stage a file on the target volume, discarding incomplete writes.
-
-    Args:
-        path (Path): Final location of the artifact.
-
-    Yields:
-        Path: Temporary file path to write and verify before leaving the context.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-    try:
-        yield temporary
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def download_weights(model: str) -> Path:
     """Fetch one released model or reuse a verified local file.
 
@@ -78,3 +58,23 @@ def download_weights(model: str) -> Path:
         if digest.hexdigest() != CHECKSUMS[name]:
             raise ValueError(f"Checksum mismatch: {name}")
     return target
+
+
+@contextmanager
+def stage_output_file(path: Path) -> Iterator[Path]:
+    """Stage a file on the target volume, discarding incomplete writes.
+
+    Args:
+        path (Path): Final location of the artifact.
+
+    Yields:
+        Path: Temporary file path to write and verify before leaving the context.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        yield temporary
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)

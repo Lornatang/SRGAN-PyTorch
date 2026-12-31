@@ -59,7 +59,7 @@ def compute_psnr_ssim(sr: torch.Tensor, gt: torch.Tensor, border: int, y_only: b
         sr (torch.Tensor): Predicted RGB images, NCHW in [0, 1].
         gt (torch.Tensor): Corresponding ground truth images.
         border (int): Pixels removed from each edge before evaluation.
-        y_only (bool, optional): Evaluate luminance instead of the three RGB channels. Defaults to ``True``.
+        y_only (bool): Evaluate luminance instead of the three RGB channels. Defaults to ``True``.
 
     Returns:
         tuple[torch.Tensor, torch.Tensor]: Two vectors of per-image PSNR and SSIM scores.
