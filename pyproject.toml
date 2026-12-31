@@ -95,9 +95,6 @@ pythonpath = ["."]
 line-length = 150
 target-version = "py313"
 
-[tool.ruff.format]
-skip-magic-trailing-comma = true
-
 [tool.ruff.lint]
 preview = true
 explicit-preview-rules = true
